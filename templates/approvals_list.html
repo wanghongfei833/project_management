@@ -23,7 +23,7 @@
 
   {% if waiting_items %}
     <h2 class="h6 text-muted mb-2">
-      <i class="bi bi-hourglass-split me-1"></i>我已同意，等待负责人处理（{{ waiting_items|length }}）
+      <i class="bi bi-hourglass-split me-1"></i>等待负责人审核（{{ waiting_items|length }}）
     </h2>
     <div class="list-group shadow-sm mb-4">
       {% with items = waiting_items %}{% include "_pending_items.html" %}{% endwith %}

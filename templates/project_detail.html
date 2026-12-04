@@ -650,7 +650,7 @@
         <div class="project-actions">
           {% if revive_req and revive_req.status == 'open' %}
             {% set revive_approved_ids = revive_req.approvals|map(attribute='user_id')|list %}
-            <span class="project-badge amber">复活审批 {{ approval_required_count if end_revive_ready else 0 }}/{{ approval_required_count }}</span>
+            <span class="project-badge amber">流程 {{ 2 if end_revive_ready else 1 }}/2</span>
             {% if current_user.id not in revive_approved_ids and (current_user.id == project.leader_user_id or is_admin) %}
               <form method="post" action="{{ url_for('main.project_revive_approve', project_id=project.id) }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -680,7 +680,7 @@
     <div class="project-attention mt-3">
       <div>
         <div class="fw-semibold"><i class="bi bi-hourglass-split me-1"></i>终止项目审批中</div>
-        <div class="small text-muted mt-1">同意进度 {{ approval_required_count if end_ready else 0 }}/{{ approval_required_count }}</div>
+        <div class="small text-muted mt-1">流程 {{ 2 if end_ready else 1 }}/2</div>
       </div>
       <div class="project-actions">
         {% if current_user.id in end_approved_ids %}
@@ -711,7 +711,7 @@
     <div class="project-attention danger mt-3">
       <div>
         <div class="fw-semibold text-danger"><i class="bi bi-trash3 me-1"></i>删除项目审批中</div>
-        <div class="small text-muted mt-1">同意进度 {{ approval_required_count if delete_ready else 0 }}/{{ approval_required_count }}</div>
+        <div class="small text-muted mt-1">流程 {{ 2 if delete_ready else 1 }}/2</div>
       </div>
       <div class="project-actions">
         {% if current_user.id in approved_user_ids %}
@@ -998,7 +998,7 @@
                   <td class="text-end">
                     {% if creq %}
                       {% set create_ready = create_ready_by_tx.get(t.id, false) %}
-                      <div class="small text-muted mb-1">同意 {{ approval_required_count if create_ready else 0 }}/{{ approval_required_count }}</div>
+                      <div class="small text-muted mb-1">流程 {{ 2 if create_ready else 1 }}/2</div>
                       {% set approved_ids = creq.approvals|map(attribute='user_id')|list %}
                       <div class="project-actions justify-content-end">
                         {% if current_user.id in approved_ids %}
@@ -1133,7 +1133,7 @@
                     <div class="small">
                       <span class="project-badge amber">修改待审批</span>
                       {% set edit_ready = edit_ready_by_tx.get(t.id, false) %}
-                      <div class="project-cell-sub">同意 {{ approval_required_count if edit_ready else 0 }}/{{ approval_required_count }}</div>
+                      <div class="project-cell-sub">流程 {{ 2 if edit_ready else 1 }}/2</div>
                       {% set approved_ids = ereq.approvals|map(attribute='user_id')|list %}
                       <div class="project-actions mt-1">
                         {% if current_user.id in approved_ids %}
@@ -1162,7 +1162,7 @@
                     <div class="small">
                       <span class="project-badge red">删除待审批</span>
                       {% set delete_ready = delete_ready_by_tx.get(t.id, false) %}
-                      <div class="project-cell-sub">同意 {{ approval_required_count if delete_ready else 0 }}/{{ approval_required_count }}</div>
+                      <div class="project-cell-sub">流程 {{ 2 if delete_ready else 1 }}/2</div>
                       {% set approved_ids = dreq.approvals|map(attribute='user_id')|list %}
                       <div class="project-actions mt-1">
                         {% if current_user.id in approved_ids %}
@@ -1446,7 +1446,7 @@
                             {% if a.status == 'pending' %}
                               {% set approved_ids = a.approvals|map(attribute='user_id')|list %}
                               {% set adjustment_ready = adjustment_ready_by_id.get(a.id, false) %}
-                              <div class="project-cell-sub mb-1">同意 {{ approval_required_count if adjustment_ready else 0 }}/{{ approval_required_count }}</div>
+                              <div class="project-cell-sub mb-1">流程 {{ 2 if adjustment_ready else 1 }}/2</div>
                               {% if current_user.id in approved_ids %}
                                 {% if current_user.id == project.leader_user_id or is_admin %}
                                   <span class="project-badge gray">你已同意</span>
@@ -1501,7 +1501,7 @@
           </div>
           <div class="modal-body">
             <div class="alert alert-warning py-2">审批中：<strong>{{ end_change_req.old_end_date }}</strong> → <strong>{{ end_change_req.new_end_date }}</strong></div>
-            <div class="small text-muted mb-2">同意：{{ approval_required_count if end_change_ready else 0 }} / {{ approval_required_count }}</div>
+            <div class="small text-muted mb-2">流程 {{ 2 if end_change_ready else 1 }}/2</div>
             {% set ec_ap = end_change_req.approvals|map(attribute='user_id')|list %}
             <div class="project-actions">
               {% if current_user.id in ec_ap %}

@@ -9,7 +9,7 @@
       <div class="small mt-1">{{ item.summary }}</div>
       <div class="text-muted" style="font-size:.75rem;">
         {{ item.requester }} 发起{% if item.created_at %} · {{ item.created_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
-        {%- if item.required_count %} · 已同意 {{ item.approved_count }}/{{ item.required_count }}{% endif %}
+        {%- if item.required_count %} · 流程 {{ 2 if item.approved_count >= item.required_count else 1 }}/2{% endif %}
       </div>
     </div>
     <div class="flex-shrink-0">

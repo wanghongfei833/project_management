@@ -1008,7 +1008,7 @@ class TestPendingApprovals:
         # 发起人自己不算待办（发起时自动记了一条同意），但能在「等待负责人处理」里看到
         html = client.get("/approvals").data.decode("utf-8")
         assert "ProjTodo" in html
-        assert "我已同意，等待负责人处理" in html
+        assert "等待负责人审核" in html
 
         # B（wang，负责人）登录：登录后第一次打开页面弹窗，第二次不再弹
         rv = self._switch_user(client, "wang")
@@ -2699,14 +2699,14 @@ class TestPaymentWorkflow:
         )
 
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "同意 0/1" in html
+        assert "流程 1/2" in html
         assert "发起人已确认，等待负责人审核" in html
         assert f"/transactions/{tx.id}/create-approve" not in html
 
         client.post("/logout")
         login(client, "wang")
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "同意 0/1" in html
+        assert "流程 1/2" in html
         assert f"/transactions/{tx.id}/create-approve" in html
 
     def test_expense_cannot_bypass_finance_workflow(self, client):
