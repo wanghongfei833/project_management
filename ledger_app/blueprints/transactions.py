@@ -113,12 +113,11 @@ def transactions_new():
             return render_template("transaction_form.html", form=form, is_admin=is_admin())
         # 所有支出都必须经过：项目审批 → 财务打款 → 上传回单闭环。
         is_workflow_expense = form.type.data == TransactionType.EXPENSE.value
-        # 项目负责人本身就是审批人；其发起的申请视为已同意，可直接生效。
-        tx_status = (
-            "active"
-            if is_admin() or _is_project_leader(current_user.id, pid)
-            else "pending"
+        # 负责人发起也需要二次审核；只有管理员保留直接生效权限。
+        creator_is_approver = (
+            is_admin() or _is_project_leader(current_user.id, pid)
         )
+        tx_status = "active" if is_admin() else "pending"
         if is_workflow_expense:
             tx_settled = False
             payment_status = PAYMENT_PENDING if tx_status == "pending" else PAYMENT_APPROVED
@@ -148,7 +147,10 @@ def transactions_new():
             creq = TransactionCreateRequest(transaction_id=tx.id, project_id=pid, status="open", created_by_user_id=current_user.id)
             db.session.add(creq)
             db.session.flush()
-            db.session.add(TransactionCreateApproval(request_id=creq.id, user_id=current_user.id))
+            if not creator_is_approver:
+                db.session.add(TransactionCreateApproval(
+                    request_id=creq.id, user_id=current_user.id
+                ))
             _log_project_activity(pid, "transaction.create_request",
                 f"发起新增流水 #{tx.id} 审批：{typ} ¥{format_cents(int(tx.amount_cents))}，日期 {tx.occur_date}"
                 f"，{fund_account_label(tx.fund_account)}"
@@ -163,8 +165,9 @@ def transactions_new():
         db.session.commit()
         if tx_status == "pending":
             flash(
-                "已提交付款申请，审批通过后由财务打款。" if is_workflow_expense
-                else "已提交新增流水申请，待审核通过后生效。",
+                "已提交付款申请，请在待办中再次点击同意；审批通过后由财务打款。"
+                if is_workflow_expense
+                else "已提交新增流水申请，请在待办中再次点击同意后生效。",
                 "success",
             )
         else:
@@ -249,7 +252,10 @@ def transactions_edit(transaction_id: int):
         )
         db.session.add(req)
         db.session.flush()
-        db.session.add(TransactionEditApproval(request_id=req.id, user_id=current_user.id))
+        if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
+            db.session.add(TransactionEditApproval(
+                request_id=req.id, user_id=current_user.id
+            ))
         removed = _apply_transaction_attachment_deletes(
             tx, request.form.getlist("delete_attachment_ids")
         )
@@ -293,7 +299,7 @@ def transactions_edit(transaction_id: int):
             db.session.commit()
             flash(msg, "success")
         else:
-            msg = "已提交流水修改申请，待项目负责人或管理员同意后生效。"
+            msg = "已提交流水修改申请，请在待办中再次点击同意后生效。"
             if added:
                 msg += f" 已追加 {added} 个凭证。"
             if removed:
@@ -483,7 +489,10 @@ def transactions_delete_request(transaction_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    db.session.add(TransactionDeleteApproval(request_id=req.id, user_id=current_user.id))
+    if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
+        db.session.add(TransactionDeleteApproval(
+            request_id=req.id, user_id=current_user.id
+        ))
     _log_project_activity(
         int(tx.project_id),
         "transaction.delete_request",
@@ -508,7 +517,7 @@ def transactions_delete_request(transaction_id: int):
         flash("删除申请已提交，条件满足已自动执行", "success")
     else:
         db.session.commit()
-        flash("已提交删除申请，待审核通过后可执行删除。", "success")
+        flash("已提交删除申请，请在待办中再次点击同意；审核通过后执行删除。", "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
 

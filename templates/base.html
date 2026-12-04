@@ -114,6 +114,18 @@
       .input-group-text { border: 1px solid #8f99a3; background-color: #f8f9fa; }
       .form-check-input { border: 1px solid #8f99a3; }
       .form-check-input:checked { background-color: var(--brand-primary); border-color: var(--brand-primary); }
+      .money-feedback {
+        margin-top: .28rem;
+        color: #737f8d;
+        font-size: .72rem;
+        line-height: 1.45;
+      }
+      .money-feedback strong {
+        color: #344150;
+        font-weight: 650;
+      }
+      .money-feedback.is-negative { color: #b72f3b; }
+      .money-feedback.is-negative strong { color: #b72f3b; }
       /* 日期控件的日历图标在浅色主题下也偏淡，提高可见度 */
       input[type="date"]::-webkit-calendar-picker-indicator { opacity: .7; cursor: pointer; }
       input[type="date"]::-webkit-calendar-picker-indicator:hover { opacity: 1; }
@@ -388,6 +400,144 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" integrity="sha384-JUh163oCRItcbPme8pYnROHQMC6fNKTBWtRG3I3I0erJkzNgL7uxKlNwcrcFKeqF" crossorigin="anonymous"></script>
+    <script>
+      (function () {
+        var RMB_DIGITS = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
+        var SMALL_UNITS = ["", "拾", "佰", "仟"];
+        var GROUP_UNITS = ["", "万", "亿", "兆"];
+
+        function sectionToChinese(section) {
+          var text = String(section).padStart(4, "0");
+          var out = "";
+          var pendingZero = false;
+          for (var i = 0; i < 4; i++) {
+            var digit = Number(text.charAt(i));
+            var unit = SMALL_UNITS[3 - i];
+            if (!digit) {
+              if (out) pendingZero = true;
+              continue;
+            }
+            if (pendingZero) {
+              out += "零";
+              pendingZero = false;
+            }
+            out += RMB_DIGITS[digit] + unit;
+          }
+          return out;
+        }
+
+        function integerToChinese(raw) {
+          var integer = String(raw || "0").replace(/^0+/, "") || "0";
+          if (integer === "0") return "零";
+          var groups = [];
+          while (integer.length) {
+            groups.unshift(integer.slice(-4));
+            integer = integer.slice(0, -4);
+          }
+          var out = "";
+          var pendingZero = false;
+          groups.forEach(function (groupText, index) {
+            var group = Number(groupText);
+            var groupUnit = GROUP_UNITS[groups.length - 1 - index];
+            if (!group) {
+              if (out) pendingZero = true;
+              return;
+            }
+            if (out && (pendingZero || group < 1000)) out += "零";
+            out += sectionToChinese(group) + groupUnit;
+            pendingZero = false;
+          });
+          return out || "零";
+        }
+
+        function rmbUpperCase(value) {
+          var clean = String(value || "").replace(/,/g, "").replace(/[^\d.]/g, "");
+          if (!clean || !/\d/.test(clean)) return "";
+          var parts = clean.split(".");
+          var integer = parts[0] || "0";
+          var fraction = (parts[1] || "").slice(0, 2).padEnd(2, "0");
+          var jiao = Number(fraction.charAt(0));
+          var fen = Number(fraction.charAt(1));
+          var out = integerToChinese(integer) + "元";
+          if (!jiao && !fen) return out + "整";
+          if (jiao) out += RMB_DIGITS[jiao] + "角";
+          else if (fen) out += "零";
+          if (fen) out += RMB_DIGITS[fen] + "分";
+          else out += "整";
+          return out;
+        }
+
+        function formatMoneyValue(value) {
+          var clean = String(value || "").replace(/,/g, "").replace(/[^\d.]/g, "");
+          if (!clean) return "";
+          var parts = clean.split(".");
+          var integer = (parts[0] || "").replace(/^0+(?=\d)/, "");
+          var hasDecimal = clean.indexOf(".") >= 0;
+          var fraction = parts.length > 1 ? parts[1].slice(0, 2) : "";
+          integer = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+          return integer + (hasDecimal ? "." + fraction : "");
+        }
+
+        function attachMoneyInput(input) {
+          if (!input || input.dataset.moneyReady) return;
+          input.dataset.moneyReady = "1";
+          input.dataset.moneyInput = "1";
+          input.type = "text";
+          input.inputMode = "decimal";
+          input.autocomplete = "off";
+          var feedback = document.createElement("div");
+          feedback.className = "money-feedback";
+          input.insertAdjacentElement("afterend", feedback);
+          input._moneyFeedback = feedback;
+
+          function render(resetCaret) {
+            var selectionStart = input.selectionStart || 0;
+            var significantBefore = input.value.slice(0, selectionStart).replace(/,/g, "").length;
+            input.value = formatMoneyValue(input.value);
+            var rmb = rmbUpperCase(input.value);
+            feedback.classList.toggle("is-negative", /^-/.test(input.value));
+            feedback.innerHTML = rmb
+              ? "人民币：<strong>" + rmb + "</strong>"
+              : "输入后自动显示人民币大写金额";
+            if (resetCaret !== false) {
+              var seen = 0;
+              var pos = 0;
+              for (; pos < input.value.length; pos++) {
+                if (seen >= significantBefore) break;
+                if (input.value.charAt(pos) !== ",") seen++;
+              }
+              input.setSelectionRange(pos, pos);
+            }
+            input.dispatchEvent(new CustomEvent("moneyinput", { bubbles: true }));
+          }
+
+          input.addEventListener("input", function () { render(true); });
+          input.addEventListener("blur", function () {
+            var clean = input.value.replace(/,/g, "");
+            if (!clean) return;
+            var parts = clean.split(".");
+            input.value = formatMoneyValue(parts[0] + "." + ((parts[1] || "").padEnd(2, "0")));
+            render(false);
+          });
+          if (input.value) render(false);
+          else render(false);
+        }
+
+        function enhanceMoneyInputs(root) {
+          var selector = 'input[name$="_yuan"], input[name^="amount_"], input[id^="amount-"]';
+          (root || document).querySelectorAll(selector).forEach(attachMoneyInput);
+        }
+
+        document.addEventListener("DOMContentLoaded", function () {
+          enhanceMoneyInputs(document);
+        });
+        document.addEventListener("submit", function (event) {
+          event.target.querySelectorAll('[data-money-input="1"]').forEach(function (input) {
+            input.value = input.value.replace(/,/g, "").trim();
+          });
+        }, true);
+      })();
+    </script>
     {% block scripts %}{% endblock %}
 
     {% if show_pending_modal %}

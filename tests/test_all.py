@@ -643,6 +643,12 @@ class TestEndRevive:
         seed = get_seed()
         rv = client.post(f"/projects/{seed['projects']['A1']}/end-request", follow_redirects=True)
         assert rv.status_code in (200, 302)
+        req = ProjectEndRequest.query.filter_by(
+            project_id=seed["projects"]["A1"], status="open"
+        ).one()
+        assert ProjectEndApproval.query.filter_by(request_id=req.id).count() == 0
+        project = _db.session.get(Project, seed["projects"]["A1"])
+        assert project.status == "open"
 
     def test_approve_end_and_readonly(self, client):
         login(client, "admin", "admin123!")
@@ -655,8 +661,10 @@ class TestEndRevive:
         # （admin 不是 A1 成员，发起/审批都要求项目成员身份）
         login(client, "hu")
         client.post(f"/projects/{seed['projects']['A1']}/revive-request")
-        client.post("/logout")
-        login(client, "wai1")
+        req = ProjectReviveRequest.query.filter_by(
+            project_id=seed["projects"]["A1"], status="open"
+        ).one()
+        assert ProjectReviveApproval.query.filter_by(request_id=req.id).count() == 0
         client.post(
             f"/projects/{seed['projects']['A1']}/revive-approve", follow_redirects=True
         )
@@ -2454,7 +2462,16 @@ class TestFundPool:
             },
             follow_redirects=True,
         )
-        assert FundTransfer.query.filter_by(project_id=p.id).count() == 1
+        transfers = (
+            FundTransfer.query.filter_by(project_id=p.id)
+            .order_by(FundTransfer.id.asc())
+            .all()
+        )
+        assert len(transfers) == 2
+        negative_transfer = transfers[-1]
+        overdrawn = project_fund_balances([p.id])
+        assert overdrawn.public_cents == -1_000_000
+        assert overdrawn.pool_cents == 11_000_000
 
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
         assert "项目资金池" in html and "对公账户余额" in html
@@ -2478,6 +2495,16 @@ class TestFundPool:
         )
         _db.session.refresh(transfer)
         assert transfer.is_void is True
+        after_first_void = project_fund_balances([p.id])
+        assert after_first_void.public_cents == 4_000_000
+        assert after_first_void.pool_cents == 6_000_000
+
+        client.post(
+            f"/projects/{p.id}/fund-transfers/{negative_transfer.id}/void",
+            follow_redirects=True,
+        )
+        _db.session.refresh(negative_transfer)
+        assert negative_transfer.is_void is True
         restored = project_fund_balances([p.id])
         assert restored.public_cents == 10_000_000
         assert restored.pool_cents == 0
@@ -2641,7 +2668,7 @@ class TestPaymentWorkflow:
         assert tx.status == "active"
         assert tx.payment_status == "approved"
 
-    def test_leader_request_is_auto_approved(self, client):
+    def test_leader_request_requires_second_approval(self, client):
         """负责人发起时已具备同意权，不再生成无法处理的自我审批待办。"""
         p = self._project("ProjLeaderCreate")
         login(client, "wang")
@@ -2650,9 +2677,16 @@ class TestPaymentWorkflow:
             Transaction.query.filter_by(project_id=p.id, type="expense")
             .order_by(Transaction.id.desc()).first()
         )
+        assert tx.status == "pending"
+        assert tx.payment_status == "pending"
+        req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
+        assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 0
+
+        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        _db.session.refresh(tx)
         assert tx.status == "active"
         assert tx.payment_status == "approved"
-        assert TransactionCreateRequest.query.filter_by(transaction_id=tx.id).first() is None
+        assert req.status == "executed"
 
     def test_expense_cannot_bypass_finance_workflow(self, client):
         """支出即使不提交旧开关字段，也必须等待财务打款和回单闭环。"""
@@ -2677,9 +2711,34 @@ class TestPaymentWorkflow:
             .order_by(Transaction.id.desc())
             .first()
         )
-        assert tx.status == "active"
+        assert tx.status == "pending"
         assert tx.settled is False
-        assert tx.payment_status == "approved"
+        assert tx.payment_status == "pending"
+
+    def test_comma_formatted_amount_is_accepted(self, client):
+        p = self._project("ProjCommaMoney")
+        login(client, "admin", "admin123!")
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": p.id,
+                "type": "income",
+                "amount_yuan": "1,234.56",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "其他（收入）",
+                "note": "千分位金额测试",
+            },
+            follow_redirects=True,
+        )
+        tx = (
+            Transaction.query.filter_by(project_id=p.id, type="income")
+            .order_by(Transaction.id.desc())
+            .first()
+        )
+        assert tx is not None
+        assert tx.amount_cents == 123_456
 
     def test_full_closed_loop(self, client):
         import io

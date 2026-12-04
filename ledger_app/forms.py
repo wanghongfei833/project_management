@@ -32,6 +32,17 @@ from .services.fund_pool import FUND_ACCOUNT_LABELS, FUND_TRANSFER_METHODS
 from .sms import normalize_phone, is_valid_phone
 
 
+class CommaDecimalField(DecimalField):
+    """金额输入允许前端千分位逗号，服务端统一清洗后再解析。"""
+
+    def process_formdata(self, valuelist):
+        if valuelist:
+            valuelist = [
+                str(valuelist[0]).replace(",", "").replace("，", "").replace("¥", "").strip()
+            ]
+        return super().process_formdata(valuelist)
+
+
 def phone_validator(form, field):
     """校验手机号（允许 +86/空格/横线，存库前统一成 11 位数字）。
 
@@ -54,7 +65,7 @@ class ProjectForm(FlaskForm):
     leader_user_id = SelectField("负责人", coerce=int, validators=[DataRequired()])
     planned_start_date = DateField("计划开始日期", validators=[DataRequired()])
     planned_end_date = DateField("计划结束日期（终止时间）", validators=[DataRequired()])
-    expected_income_yuan = DecimalField(
+    expected_income_yuan = CommaDecimalField(
         "项目合同总金额（元，全额）",
         places=2,
         rounding=None,
@@ -89,7 +100,7 @@ class ProjectForm(FlaskForm):
         ],
         validators=[DataRequired()],
     )
-    broker_fixed_fee_yuan = DecimalField(
+    broker_fixed_fee_yuan = CommaDecimalField(
         "中介固定费用（元，总额）",
         places=2,
         rounding=None,
@@ -129,7 +140,7 @@ class ProjectDividendForm(FlaskForm):
         validators=[Optional(), Length(max=128)],
         render_kw={"placeholder": "输入后将加入下拉"},
     )
-    amount_yuan = DecimalField(
+    amount_yuan = CommaDecimalField(
         "本次分红金额（元）",
         places=2,
         rounding=None,
@@ -175,7 +186,7 @@ class TransactionForm(FlaskForm):
             NumberRange(min=1, message="必须选择有效项目"),
         ],
     )
-    amount_yuan = DecimalField(
+    amount_yuan = CommaDecimalField(
         "金额（元）", places=2, rounding=None, validators=[DataRequired(), NumberRange(min=0.01)]
     )
     occur_date = DateField("发生日期", default=date.today, validators=[DataRequired()])
@@ -195,7 +206,7 @@ class TransactionEditForm(FlaskForm):
     type = SelectField(
         "类型", choices=[("income", "收入"), ("expense", "支出")], validators=[DataRequired()]
     )
-    amount_yuan = DecimalField(
+    amount_yuan = CommaDecimalField(
         "金额（元）", places=2, rounding=None, validators=[DataRequired(), NumberRange(min=0.01)]
     )
     occur_date = DateField("发生日期", default=date.today, validators=[DataRequired()])
@@ -221,7 +232,7 @@ class FundTransferForm(FlaskForm):
         default="to_pool",
         validators=[DataRequired()],
     )
-    amount_yuan = DecimalField(
+    amount_yuan = CommaDecimalField(
         "划转金额（元）",
         places=2,
         rounding=None,
@@ -245,7 +256,7 @@ class FundPoolSettingsForm(FlaskForm):
 
 
 class ProjectAdjustmentForm(FlaskForm):
-    amount_yuan = DecimalField(
+    amount_yuan = CommaDecimalField(
         "追加应收（元）", places=2, rounding=None, validators=[DataRequired(), NumberRange(min=0.01)]
     )
     note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])

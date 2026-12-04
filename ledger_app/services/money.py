@@ -16,7 +16,8 @@ from ..project_finance import expense_cash_expr
 
 def yuan_to_cents(y) -> int:
     # Accept Decimal/float/str; store as integer cents.
-    return int((Decimal(str(y)) * Decimal("100")).quantize(Decimal("1")))
+    cleaned = str(y).replace(",", "").replace("，", "").replace("¥", "").strip()
+    return int((Decimal(cleaned) * Decimal("100")).quantize(Decimal("1")))
 
 
 def cents_to_yuan(cents: int) -> Decimal:

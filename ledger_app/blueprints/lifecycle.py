@@ -41,7 +41,10 @@ def project_end_date_change(project_id: int):
         )
         db.session.add(req)
         db.session.flush()
-        db.session.add(ProjectEndDateChangeApproval(request_id=req.id, user_id=current_user.id))
+        if not (is_admin() or _is_project_leader(current_user.id, p.id)):
+            db.session.add(ProjectEndDateChangeApproval(
+                request_id=req.id, user_id=current_user.id
+            ))
         _log_project_activity(
             int(p.id),
             "project.end_date_request",
@@ -210,7 +213,10 @@ def project_end_request(project_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    db.session.add(ProjectEndApproval(request_id=req.id, user_id=current_user.id))
+    if not (is_admin() or _is_project_leader(current_user.id, p.id)):
+        db.session.add(ProjectEndApproval(
+            request_id=req.id, user_id=current_user.id
+        ))
     _log_project_activity(
         int(p.id),
         "project.end_request",
@@ -343,7 +349,10 @@ def project_revive_request(project_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    db.session.add(ProjectReviveApproval(request_id=req.id, user_id=current_user.id))
+    if not (is_admin() or _is_project_leader(current_user.id, p.id)):
+        db.session.add(ProjectReviveApproval(
+            request_id=req.id, user_id=current_user.id
+        ))
     _log_project_activity(int(p.id), "project.revive_request", "发起复活项目申请")
     db.session.flush()
 
@@ -772,10 +781,11 @@ def project_adjust(project_id: int):
 
         if status == "pending":
             # 创建者自动同意
-            db.session.add(ProjectAdjustmentApproval(
-                adjustment_id=adj.id,
-                user_id=current_user.id,
-            ))
+            if not _is_project_leader(current_user.id, p.id):
+                db.session.add(ProjectAdjustmentApproval(
+                    adjustment_id=adj.id,
+                    user_id=current_user.id,
+                ))
             _log_project_activity(
                 int(p.id),
                 "project.adjust_request",

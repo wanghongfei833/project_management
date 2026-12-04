@@ -76,13 +76,7 @@ def fund_pool_transfer(project_id: int):
     amount_cents = yuan_to_cents(form.amount_yuan.data)
     balances = project_fund_balances([int(project.id)])
     available = account_balance(balances, from_account)
-    if amount_cents > available:
-        flash(
-            f"{fund_account_label(from_account)}余额不足："
-            f"当前 ¥{format_cents(available)}，本次需要 ¥{format_cents(amount_cents)}",
-            "danger",
-        )
-        return redirect(url_for("main.project_detail", project_id=project.id))
+    projected_balance = int(available) - int(amount_cents)
 
     transfer = FundTransfer(
         project_id=int(project.id),
@@ -103,15 +97,20 @@ def fund_pool_transfer(project_id: int):
         "fund.transfer",
         f"{fund_account_label(from_account)} → {fund_account_label(to_account)} "
         f"¥{format_cents(amount_cents)}（{transfer.method}）"
+        + (
+            f"，划转后{fund_account_label(from_account)}余额 "
+            f"¥{format_cents(projected_balance)}"
+        )
         + (f"，凭证 {added} 个" if added else ""),
         detail=f"fund_transfer_id={transfer.id}",
     )
     db.session.commit()
-    flash(
+    message = (
         f"已划转 ¥{format_cents(amount_cents)}："
-        f"{fund_account_label(from_account)} → {fund_account_label(to_account)}",
-        "success",
+        f"{fund_account_label(from_account)} → {fund_account_label(to_account)}。"
+        f"当前{fund_account_label(from_account)}余额为 ¥{format_cents(projected_balance)}"
     )
+    flash(message, "warning" if projected_balance < 0 else "success")
     return redirect(url_for("main.project_detail", project_id=project.id))
 
 

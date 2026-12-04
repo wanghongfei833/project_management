@@ -80,7 +80,7 @@ def finance_pay(transaction_id: int):
 
     raw = (request.form.get("paid_amount_yuan") or "").strip()
     try:
-        paid_cents = yuan_to_cents(Decimal(raw)) if raw else int(tx.amount_cents or 0)
+        paid_cents = yuan_to_cents(raw) if raw else int(tx.amount_cents or 0)
     except Exception:
         flash("实付金额格式不对", "warning")
         return redirect(url_for("main.finance_page", focus=tx.id))
