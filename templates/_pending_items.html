@@ -14,7 +14,9 @@
     </div>
     <div class="flex-shrink-0">
       {% if item.approved_by_me %}
-        <span class="badge text-bg-light border text-muted">我已同意</span>
+        <span class="badge text-bg-light border text-muted">
+          {% if item.approved_count >= item.required_count %}我已同意{% else %}发起人已确认{% endif %}
+        </span>
       {% else %}
         <form method="post" action="{{ item.approve_url }}" class="mb-0">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

@@ -557,6 +557,7 @@ def project_detail(project_id: int):
         .limit(50)
         .all()
     )
+    approval_required_ids = _approval_required_user_ids(int(p.id))
     open_edit_reqs = (
         TransactionEditRequest.query.filter_by(status="open")
         .join(Transaction, Transaction.id == TransactionEditRequest.transaction_id)
@@ -613,6 +614,13 @@ def project_detail(project_id: int):
         .order_by(ProjectExpectedIncomeAdjustment.created_at.desc())
         .all()
     )
+    adjustment_ready_by_id = {
+        int(adj.id): bool(approval_required_ids)
+        and approval_required_ids.issubset(
+            {approval.user_id for approval in adj.approvals}
+        )
+        for adj in adjustments
+    }
     members = (
         db.session.query(User)
         .join(ProjectMember, ProjectMember.user_id == User.id)
@@ -657,7 +665,6 @@ def project_detail(project_id: int):
     approved_user_ids = set()
     if delete_req:
         approved_user_ids = {a.user_id for a in delete_req.approvals}
-    approval_required_ids = _approval_required_user_ids(int(p.id))
     delete_ready = (
         bool(delete_req)
         and bool(approval_required_ids)
@@ -813,6 +820,11 @@ def project_detail(project_id: int):
         .order_by(ProjectReviveRequest.id.desc())
         .first()
     )
+    end_revive_ready = (
+        _project_revive_fully_approved(end_revive_req)
+        if end_revive_req
+        else False
+    )
 
     project_updates = (
         ProjectUpdate.query.options(joinedload(ProjectUpdate.attachments), joinedload(ProjectUpdate.author))
@@ -864,6 +876,7 @@ def project_detail(project_id: int):
         end_ready=end_ready,
         end_can_execute=end_can_execute,
         end_revive_req=end_revive_req,
+        end_revive_ready=end_revive_ready,
         project_updates=project_updates,
         update_form=update_form,
         log_rule_rows=[
@@ -886,6 +899,7 @@ def project_detail(project_id: int):
         delete_can_execute_by_tx=delete_can_execute_by_tx,
         user_name_map=user_name_map,
         adjustments=adjustments,
+        adjustment_ready_by_id=adjustment_ready_by_id,
         members=members,
         display_members=display_members,
         delete_req=delete_req,

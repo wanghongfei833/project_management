@@ -2688,6 +2688,27 @@ class TestPaymentWorkflow:
         assert tx.payment_status == "approved"
         assert req.status == "executed"
 
+    def test_approval_progress_ignores_applicant_auto_confirmation(self, client):
+        p = self._project("ProjApprovalDisplay")
+        login(client, "si")
+        self._new_expense(client, p.id, "120.00")
+        tx = (
+            Transaction.query.filter_by(project_id=p.id, type="expense")
+            .order_by(Transaction.id.desc())
+            .first()
+        )
+
+        html = client.get(f"/projects/{p.id}").get_data(as_text=True)
+        assert "同意 0/1" in html
+        assert "发起人已确认，等待负责人审核" in html
+        assert f"/transactions/{tx.id}/create-approve" not in html
+
+        client.post("/logout")
+        login(client, "wang")
+        html = client.get(f"/projects/{p.id}").get_data(as_text=True)
+        assert "同意 0/1" in html
+        assert f"/transactions/{tx.id}/create-approve" in html
+
     def test_expense_cannot_bypass_finance_workflow(self, client):
         """支出即使不提交旧开关字段，也必须等待财务打款和回单闭环。"""
         p = self._project("ProjNoWorkflowBypass")

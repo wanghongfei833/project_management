@@ -102,9 +102,8 @@
             <td class="text-end">
               {% set ereq = edit_req_by_tx.get(t.id) %}
               {% if ereq %}
-                {% set mc = member_count_by_project.get(t.project_id, 0) %}
                 <div class="small text-muted mb-1">
-                  修改审批：{{ ereq.approvals|length }} / {{ mc }}
+                  修改审批：{{ '已审核通过' if edit_ready_by_tx.get(t.id) else '等待负责人审核' }}
                 </div>
                 {% if edit_ready_by_tx.get(t.id) %}
                   <span class="badge text-bg-success">已全部同意</span>
