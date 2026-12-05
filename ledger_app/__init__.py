@@ -122,8 +122,10 @@ def create_app():
     def inject_nav_flags():
         from flask import g
         from flask_login import current_user
+        from .services.projects import project_status_label
 
         return {
+            "project_status_label": project_status_label,
             "is_admin": getattr(current_user, "role", None) == Role.ADMIN.value,
             "is_super_admin": bool(
                 getattr(current_user, "is_authenticated", False)

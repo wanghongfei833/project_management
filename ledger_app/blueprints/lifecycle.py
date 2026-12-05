@@ -11,7 +11,7 @@ def project_end_date_change(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if not _check_project_not_ended(p):
+    if not _check_project_open(p):
         return redirect(url_for("main.project_detail", project_id=p.id))
     if not _is_project_member(p.id, current_user.id):
         flash("你不是该项目成员，无法发起/处理结束日期变更", "danger")
@@ -194,12 +194,12 @@ def project_end_request(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if p.status == "ended":
-        flash("项目已终止", "info")
+    if p.status != "open":
+        flash("只有进行中的项目可以申请完工", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     if not _is_project_member(p.id, current_user.id):
-        flash("你不是该项目成员，无法发起终止申请", "danger")
+        flash("你不是该项目成员，无法发起完工申请", "danger")
         return redirect(url_for("main.projects_list"))
 
     if _open_project_end_request(p.id):
@@ -220,13 +220,13 @@ def project_end_request(project_id: int):
     _log_project_activity(
         int(p.id),
         "project.end_request",
-        f"发起终止项目申请",
+        f"发起项目完工申请",
     )
     db.session.flush()
 
     # admin 发起即自动执行
     if _project_end_can_execute(req):
-        p.status = "ended"
+        p.status = "completed"
         p.ended_at = datetime.now(timezone.utc).replace(tzinfo=None)
         req.status = "executed"
         req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -234,13 +234,13 @@ def project_end_request(project_id: int):
         _log_project_activity(
             int(p.id),
             "project.end_execute",
-            "项目已终止，已冻结为只读",
+            "项目已完工，进入财务清算",
         )
         db.session.commit()
-        flash("终止项目申请已提交，条件满足已自动执行，项目已冻结", "success")
+        flash("项目完工申请已通过，项目进入财务清算阶段", "success")
     else:
         db.session.commit()
-        flash("已提交终止项目申请，待审核通过后项目将冻结为只读", "success")
+        flash("已提交项目完工申请，待审核通过后进入财务清算阶段", "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -272,13 +272,13 @@ def project_end_approve(project_id: int):
     _log_project_activity(
         int(p.id),
         "project.end_approve",
-        f"用户 {current_user.username} 同意终止项目",
+        f"用户 {current_user.username} 同意项目完工",
     )
     db.session.flush()
 
     # 自动执行：条件满足时直接冻结项目
     if _project_end_can_execute(req):
-        p.status = "ended"
+        p.status = "completed"
         p.ended_at = datetime.now(timezone.utc).replace(tzinfo=None)
         req.status = "executed"
         req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -286,13 +286,13 @@ def project_end_approve(project_id: int):
         _log_project_activity(
             int(p.id),
             "project.end_execute",
-            "项目已终止，已冻结为只读",
+            "项目已完工，进入财务清算",
         )
         db.session.commit()
-        flash("终止项目已同意，条件满足已自动执行，项目已冻结", "success")
+        flash("项目完工已同意，项目进入财务清算阶段", "success")
     else:
         db.session.commit()
-        flash("已同意终止项目，等待项目负责人或管理员处理", "success")
+        flash("已同意项目完工，等待项目负责人或管理员处理", "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -317,10 +317,75 @@ def project_end_cancel(project_id: int):
     _log_project_activity(
         int(p.id),
         "project.end_cancel",
-        "取消终止项目申请",
+        "取消项目完工申请",
     )
     db.session.commit()
-    flash("已取消终止项目申请", "success")
+    flash("已取消项目完工申请", "success")
+    return redirect(url_for("main.project_detail", project_id=p.id))
+
+
+@bp.post("/projects/<int:project_id>/terminate")
+@login_required
+def project_terminate(project_id: int):
+    if not is_admin():
+        flash("只有管理员可以提前终止项目", "danger")
+        return redirect(url_for("main.project_detail", project_id=project_id))
+    p = db.session.get(Project, project_id)
+    if not p:
+        flash("项目不存在", "warning")
+        return redirect(url_for("main.projects_list"))
+    if p.status == "closed":
+        flash("项目已清算关闭，不能再次终止", "warning")
+        return redirect(url_for("main.project_detail", project_id=p.id))
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    p.status = "terminated"
+    p.ended_at = p.ended_at or now
+    p.terminated_at = now
+    p.closed_at = None
+    p.close_note = None
+    _log_project_activity(
+        int(p.id), "project.terminate", "管理员将项目标记为提前终止，进入财务清算"
+    )
+    db.session.commit()
+    flash("项目已标记为提前终止，仍需完成财务清算后才能最终关闭", "warning")
+    return redirect(url_for("main.project_detail", project_id=p.id))
+
+
+@bp.post("/projects/<int:project_id>/close")
+@login_required
+def project_close(project_id: int):
+    if not is_admin():
+        flash("只有管理员可以执行最终清算关闭", "danger")
+        return redirect(url_for("main.project_detail", project_id=project_id))
+    p = db.session.get(Project, project_id)
+    if not p:
+        flash("项目不存在", "warning")
+        return redirect(url_for("main.projects_list"))
+    if p.status not in ("completed", "terminated", "ended"):
+        flash("只有已完工待清算或提前终止的项目可以最终关闭", "warning")
+        return redirect(url_for("main.project_detail", project_id=p.id))
+
+    closure = project_closure_check(p)
+    if not closure.can_close:
+        flash("暂不能关闭项目：" + "；".join(closure.errors), "danger")
+        return redirect(url_for("main.project_detail", project_id=p.id))
+
+    p.status = "closed"
+    p.closed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    p.close_note = (request.form.get("close_note") or "").strip() or None
+    _log_project_activity(
+        int(p.id),
+        "project.close",
+        "项目已完成财务清算并关闭",
+        detail=(
+            "；".join(closure.warnings) + (f"；说明：{p.close_note}" if p.close_note else "")
+            if closure.warnings
+            else p.close_note
+        ),
+    )
+    db.session.commit()
+    flash("项目已完成财务清算并关闭，当前为只读状态", "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -332,8 +397,8 @@ def project_revive_request(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if p.status != "ended":
-        flash("只有已终止的项目才能发起复活申请", "warning")
+    if p.status not in ("completed", "terminated", "ended"):
+        flash("只有已完工待清算或提前终止的项目才能申请恢复", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     if not _is_project_member(p.id, current_user.id):
@@ -359,6 +424,9 @@ def project_revive_request(project_id: int):
     if _project_revive_can_execute(req):
         p.status = "open"
         p.ended_at = None
+        p.closed_at = None
+        p.terminated_at = None
+        p.close_note = None
         req.status = "executed"
         req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         req.executed_by_user_id = current_user.id
@@ -399,6 +467,9 @@ def project_revive_approve(project_id: int):
     if _project_revive_can_execute(req):
         p.status = "open"
         p.ended_at = None
+        p.closed_at = None
+        p.terminated_at = None
+        p.close_note = None
         req.status = "executed"
         req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         req.executed_by_user_id = current_user.id

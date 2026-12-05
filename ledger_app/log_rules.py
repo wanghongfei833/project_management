@@ -97,7 +97,7 @@ def due_rules_for_day(local_day: date) -> list[ProjectLogRule]:
         .join(Project, Project.id == ProjectLogRule.project_id)
         .filter(
             ProjectLogRule.is_active.is_(True),
-            Project.status != "ended",
+            Project.status == "open",
         )
         .order_by(ProjectLogRule.project_id.asc(), ProjectLogRule.user_id.asc())
         .all()

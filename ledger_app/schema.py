@@ -1252,6 +1252,31 @@ def _migration_0007_sync_edited_paid_amounts() -> None:
     db.session.commit()
 
 
+def _migration_0008_project_lifecycle() -> None:
+    """项目生命周期：完工待清算、提前终止、最终关闭与关闭说明。"""
+    if not _table_exists("projects"):
+        return
+    for column_name, definition in (
+        ("closed_at", "DATETIME"),
+        ("terminated_at", "DATETIME"),
+        ("close_note", "TEXT"),
+    ):
+        if not _column_exists("projects", column_name):
+            db.session.execute(
+                text(f"ALTER TABLE projects ADD COLUMN {column_name} {definition}")
+            )
+    db.session.execute(
+        text(
+            """
+            UPDATE projects
+            SET ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP)
+            WHERE status IN ('completed', 'terminated', 'ended')
+            """
+        )
+    )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -1260,6 +1285,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0005", "父子项目严格隔离的内部分包结算", _migration_0005_subcontract_settlements),
     ("0006", "隐藏项目关联并迁移旧父子关系", _migration_0006_hidden_project_links),
     ("0007", "同步已付款流水修改后的实付金额", _migration_0007_sync_edited_paid_amounts),
+    ("0008", "项目生命周期：完工待清算、提前终止与最终关闭", _migration_0008_project_lifecycle),
 ]
 
 

@@ -35,7 +35,7 @@ def projects_new():
     parent_candidates = []
     if is_super_admin() and attach_child is None:
         parent_candidates = (
-            Project.query.filter(Project.status != "ended")
+            Project.query.filter(Project.status == "open")
             .order_by(Project.name.asc())
             .all()
         )
@@ -190,6 +190,9 @@ def projects_edit(project_id: int):
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if p.status == "closed":
+        flash("项目已清算关闭，资料为只读状态", "warning")
+        return redirect(url_for("main.project_detail", project_id=p.id))
 
     form = ProjectForm()
     users = User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
@@ -200,7 +203,7 @@ def projects_edit(project_id: int):
     sub_ids = _collect_all_sub_project_ids(p.id)
     sub_ids.add(p.id)
     parent_candidates = Project.query.filter(
-        ~Project.id.in_(sub_ids), Project.status != "ended"
+        ~Project.id.in_(sub_ids), Project.status == "open"
     ).order_by(Project.name.asc()).all()
     parent_members_map = {
         int(pp.id): [int(pm.user_id) for pm in ProjectMember.query.filter_by(project_id=pp.id).all()]
@@ -238,7 +241,9 @@ def projects_edit(project_id: int):
             form.broker_fixed_fee_yuan.data = cents_to_yuan(
                 int(getattr(p, "broker_fixed_fee_cents", 0) or 0)
             )
-        form.status.data = p.status
+        form.status.data = (
+            "completed" if p.status == "ended" else p.status
+        )
         form.note.data = p.note or ""
         form.parent_project_id.data = p.parent_project_id or 0
         form.can_dividend.data = 1 if p.can_dividend else 0
@@ -389,6 +394,8 @@ def project_logs_new(project_id: int):
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if not _check_project_not_ended(p):
+        return redirect(url_for("main.project_detail", project_id=p.id))
     if not _is_project_member(p.id, current_user.id):
         flash("你不是该项目成员", "danger")
         return redirect(url_for("main.projects_list"))
@@ -418,6 +425,8 @@ def project_log_rule_add(project_id: int):
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if not _check_project_not_ended(p):
+        return redirect(url_for("main.project_detail", project_id=p.id))
     if not _can_manage_log_rules(p):
         flash("无权限设置日志撰写规则", "danger")
         return redirect(url_for("main.project_detail", project_id=p.id))
@@ -467,6 +476,8 @@ def project_log_rule_delete(project_id: int, rule_id: int):
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if not _check_project_not_ended(p):
+        return redirect(url_for("main.project_detail", project_id=p.id))
     if not _can_manage_log_rules(p):
         flash("无权限设置日志撰写规则", "danger")
         return redirect(url_for("main.project_detail", project_id=p.id))
@@ -853,10 +864,23 @@ def project_detail(project_id: int):
         for row in link_summary.children
         if is_admin() or _is_project_member(int(row.child.id), int(current_user.id))
     }
+    project_is_open = p.status == "open"
+    project_is_settling = p.status in ("completed", "terminated", "ended")
+    project_is_closed = p.status == "closed"
+    closure_check = (
+        project_closure_check(p)
+        if project_is_settling and is_admin()
+        else None
+    )
 
     return render_template(
         "project_detail.html",
         project=p,
+        project_status_label=project_status_label(p.status),
+        project_is_open=project_is_open,
+        project_is_settling=project_is_settling,
+        project_is_closed=project_is_closed,
+        closure_check=closure_check,
         leader=leader,
         today=today,
         child_visible_ids=child_visible_ids,

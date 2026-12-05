@@ -35,7 +35,9 @@
         <a href="{{ url_for('main.project_detail', project_id=project.id) }}">返回项目</a>
       </div>
     </div>
-    <a class="btn btn-sm btn-primary" href="{{ url_for('main.project_logs_new', project_id=project.id) }}">+ 新增日志</a>
+    {% if project.status != 'closed' %}
+      <a class="btn btn-sm btn-primary" href="{{ url_for('main.project_logs_new', project_id=project.id) }}">+ 新增日志</a>
+    {% endif %}
   </div>
 
   <div class="row g-0 project-log-browser" style="min-height: 500px;">

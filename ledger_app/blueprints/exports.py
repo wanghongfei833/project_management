@@ -191,7 +191,7 @@ def export_projects_csv():
         rows.append(
             [
                 p.name,
-                "已终止" if p.status == "ended" else "进行中",
+                project_status_label(p.status),
                 "%.2f" % (expected_total / 100),
                 "%.2f" % (fin["broker_fee_expected_total_cents"] / 100),
                 "%.2f" % (fin["expected_net_cents"] / 100),

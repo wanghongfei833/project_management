@@ -100,6 +100,17 @@
     background: rgba(220, 53, 69, .2);
     border-color: rgba(255, 145, 155, .3);
   }
+  .project-status-pill.completed {
+    color: #fff0c7;
+    background: rgba(210, 139, 0, .24);
+    border-color: rgba(255, 214, 120, .34);
+  }
+  .project-status-pill.terminated,
+  .project-status-pill.closed {
+    color: #ffe4e6;
+    background: rgba(220, 53, 69, .2);
+    border-color: rgba(255, 145, 155, .3);
+  }
   .project-hero-actions {
     position: relative;
     z-index: 2;
@@ -572,9 +583,9 @@
         <span class="project-avatar"><i class="bi bi-kanban"></i></span>
         <div>
           <div class="d-flex align-items-center gap-2 flex-wrap">
-            <span class="project-status-pill {% if project.status == 'ended' %}ended{% endif %}">
+            <span class="project-status-pill {{ project.status }}">
               <i class="bi bi-circle-fill" style="font-size:.42rem;"></i>
-              {{ '已终止' if project.status == 'ended' else ('进行中' if project.status == 'open' else project.status) }}
+              {{ project_status_label }}
             </span>
             {% if is_parent %}
               <span class="badge text-bg-light border">{{ link_summary.children|length }} 个关联项目</span>
@@ -588,34 +599,49 @@
         </div>
       </div>
       <div class="project-hero-actions">
-        {% if project.status != 'ended' %}
+        {% if not project_is_closed %}
           <a class="btn btn-light btn-sm" href="{{ url_for('main.transactions_new', project_id=project.id) }}">
             <i class="bi bi-plus-lg me-1"></i>新增流水
           </a>
         {% endif %}
-        {% if is_admin and project.status != 'ended' %}
+        {% if is_admin and not project_is_closed %}
           <a class="btn btn-outline-light btn-sm" href="{{ url_for('main.projects_edit', project_id=project.id) }}">
             <i class="bi bi-pencil-square me-1"></i>编辑项目
           </a>
         {% endif %}
-        {% if (is_admin and project.status != 'ended') or (project.status != 'ended' and not end_req and (current_user.id in member_ids or is_admin)) or (is_admin and project.status != 'ended' and not delete_req) %}
+        {% if (is_admin and not project_is_closed) or (project_is_open and not end_req and (current_user.id in member_ids or is_admin)) %}
           <div class="dropdown">
             <button class="btn btn-outline-light btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
               更多操作
             </button>
             <ul class="dropdown-menu dropdown-menu-end shadow">
-              {% if is_admin and project.status != 'ended' %}
+              {% if is_admin and not project_is_closed %}
                 <li><a class="dropdown-item" href="{{ url_for('main.project_adjust', project_id=project.id) }}"><i class="bi bi-plus-circle me-2"></i>追加应收</a></li>
               {% endif %}
-              {% if project.status != 'ended' and not end_req and (current_user.id in member_ids or is_admin) %}
+              {% if project_is_open and not end_req and (current_user.id in member_ids or is_admin) %}
                 <li>
-                  <form method="post" action="{{ url_for('main.project_end_request', project_id=project.id) }}" onsubmit="return confirm('确认发起终止项目申请？终止后项目将冻结为只读。');">
+                  <form method="post" action="{{ url_for('main.project_end_request', project_id=project.id) }}" onsubmit="return confirm('确认发起项目完工申请？完工后进入财务清算阶段，仍可处理尾款、支出和分红。');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button class="dropdown-item text-danger" type="submit"><i class="bi bi-stop-circle me-2"></i>发起终止</button>
+                    <button class="dropdown-item" type="submit"><i class="bi bi-check2-circle me-2"></i>申请完工</button>
                   </form>
                 </li>
               {% endif %}
-              {% if is_admin and project.status != 'ended' and not delete_req %}
+              {% if is_admin and project_is_open %}
+                <li>
+                  <form method="post" action="{{ url_for('main.project_terminate', project_id=project.id) }}" onsubmit="return confirm('确认将项目标记为提前终止？项目仍需完成财务清算后才能最终关闭。');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="dropdown-item text-danger" type="submit"><i class="bi bi-x-octagon me-2"></i>提前终止</button>
+                  </form>
+                </li>
+              {% endif %}
+              {% if is_admin and project_is_settling %}
+                <li>
+                  <button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#closeProjectModal">
+                    <i class="bi bi-lock me-2"></i>财务清算关闭
+                  </button>
+                </li>
+              {% endif %}
+              {% if is_admin and not project_is_closed and not delete_req %}
                 <li><hr class="dropdown-divider"></li>
                 <li>
                   <form method="post" action="{{ url_for('main.projects_delete_request', project_id=project.id) }}" onsubmit="return confirm('确认发起删除申请？');">
@@ -634,18 +660,31 @@
       <span><i class="bi bi-people"></i>{{ members|length }} 人协作</span>
       <span>
         <i class="bi bi-clock-history"></i>
-        {% if project.status == 'ended' %}项目已归档{% elif days_left < 0 %}已逾期 {{ overdue_days }} 天{% else %}剩余 {{ days_left }} 天{% endif %}
+        {% if project_is_closed %}项目已关闭{% elif project_is_settling %}财务清算中{% elif days_left < 0 %}已逾期 {{ overdue_days }} 天{% else %}剩余 {{ days_left }} 天{% endif %}
       </span>
     </div>
   </section>
 
-  {% if project.status == 'ended' %}
-    <div class="project-attention ended mt-3">
+  {% if project_is_settling or project_is_closed %}
+    <div class="project-attention {% if project_is_closed %}ended{% endif %} mt-3">
       <div>
-        <div class="fw-semibold text-danger"><i class="bi bi-archive me-1"></i>项目已于 {{ project.ended_at.strftime('%Y-%m-%d %H:%M') if project.ended_at else '—' }} 终止</div>
-        <div class="small text-muted mt-1">当前为只读状态，仍可查看流水、凭证、日志和历史统计。</div>
+        <div class="fw-semibold {% if project_is_closed %}text-danger{% endif %}">
+          <i class="bi bi-{% if project_is_closed %}archive{% else %}hourglass-split{% endif %} me-1"></i>
+          {% if project_is_closed %}
+            项目已于 {{ project.closed_at.strftime('%Y-%m-%d %H:%M') if project.closed_at else '—' }} 完成财务清算并关闭
+          {% else %}
+            项目已{{ '提前终止' if project.status == 'terminated' else '完工' }}，进入财务清算
+          {% endif %}
+        </div>
+        <div class="small text-muted mt-1">
+          {% if project_is_closed %}
+            当前为只读状态，仍可查看流水、凭证、日志和历史统计。
+          {% else %}
+            仍可处理尾款、支出、资金划转和分红；财务事项全部完成后，由管理员执行“财务清算关闭”。
+          {% endif %}
+        </div>
       </div>
-      {% if current_user.id in member_ids or is_admin %}
+      {% if project_is_settling and (current_user.id in member_ids or is_admin) %}
         {% set revive_req = end_revive_req %}
         <div class="project-actions">
           {% if revive_req and revive_req.status == 'open' %}
@@ -679,7 +718,7 @@
   {% if end_req %}
     <div class="project-attention mt-3">
       <div>
-        <div class="fw-semibold"><i class="bi bi-hourglass-split me-1"></i>终止项目审批中</div>
+        <div class="fw-semibold"><i class="bi bi-hourglass-split me-1"></i>项目完工审批中</div>
         <div class="small text-muted mt-1">流程 {{ 2 if end_ready else 1 }}/2</div>
       </div>
       <div class="project-actions">
@@ -692,13 +731,13 @@
         {% elif current_user.id == project.leader_user_id or is_admin %}
           <form method="post" action="{{ url_for('main.project_end_approve', project_id=project.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-danger" type="submit">同意终止</button>
+            <button class="btn btn-sm btn-outline-primary" type="submit">同意完工</button>
           </form>
         {% else %}
           <span class="project-badge amber">等待负责人审核</span>
         {% endif %}
         {% if is_admin or end_req.created_by_user_id == current_user.id %}
-          <form method="post" action="{{ url_for('main.project_end_cancel', project_id=project.id) }}" onsubmit="return confirm('确认取消终止申请？');">
+          <form method="post" action="{{ url_for('main.project_end_cancel', project_id=project.id) }}" onsubmit="return confirm('确认取消完工申请？');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-sm btn-outline-secondary" type="submit">取消申请</button>
           </form>
@@ -801,7 +840,7 @@
         <aside class="project-side-card">
           <div class="project-side-title">
             <span><i class="bi bi-info-circle me-1"></i>项目信息</span>
-            {% if project.status != 'ended' %}
+            {% if project_is_open %}
               <button class="btn btn-sm btn-outline-secondary py-0" type="button" data-bs-toggle="modal" data-bs-target="#endDateModal">修改日期</button>
             {% endif %}
           </div>
@@ -855,7 +894,7 @@
         <div class="project-panel h-100">
           <div class="project-panel-header">
             <div class="project-panel-title"><i class="bi bi-receipt"></i>应收结构</div>
-            {% if is_admin and project.status != 'ended' %}
+            {% if is_admin and not project_is_closed %}
               <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.project_adjust', project_id=project.id) }}">追加应收</a>
             {% endif %}
           </div>
@@ -1208,7 +1247,7 @@
                   {% endif %}
                 </td>
                 <td class="text-end">
-                  {% if t.status == 'active' and project.status != 'ended' and current_user.id in member_ids %}
+                  {% if t.status == 'active' and not project_is_closed and current_user.id in member_ids %}
                     <div class="dropdown">
                       <button class="btn btn-sm btn-outline-secondary py-0" type="button" data-bs-toggle="dropdown" aria-expanded="false">
                         <i class="bi bi-three-dots"></i>
@@ -1278,7 +1317,9 @@
           <div class="project-panel-header">
             <div class="project-panel-title"><i class="bi bi-journal-text"></i>进展日志</div>
             <div class="project-actions">
-              <a class="btn btn-sm btn-success" href="{{ url_for('main.project_logs_new', project_id=project.id) }}"><i class="bi bi-plus-lg me-1"></i>写日志</a>
+              {% if not project_is_closed %}
+                <a class="btn btn-sm btn-success" href="{{ url_for('main.project_logs_new', project_id=project.id) }}"><i class="bi bi-plus-lg me-1"></i>写日志</a>
+              {% endif %}
               <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.project_logs', project_id=project.id) }}">查看全部</a>
             </div>
           </div>
@@ -1420,7 +1461,7 @@
             <div class="collapse" id="adjustCollapse">
               <div class="project-panel-body">
                 <div class="d-flex justify-content-end mb-2">
-                  {% if project.status != 'ended' and (is_admin or current_user.id in member_ids) %}
+                  {% if not project_is_closed and (is_admin or current_user.id in member_ids) %}
                     <a href="{{ url_for('main.project_adjust', project_id=project.id) }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-plus-lg me-1"></i>追加应收</a>
                   {% endif %}
                 </div>
@@ -1548,6 +1589,54 @@
       </div>
     </div>
   </div>
+
+  {% if is_admin and project_is_settling and closure_check %}
+    <div class="modal fade" id="closeProjectModal" tabindex="-1">
+      <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+          <form method="post" action="{{ url_for('main.project_close', project_id=project.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="modal-header">
+              <h5 class="modal-title"><i class="bi bi-lock me-2"></i>项目财务清算关闭</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              {% if closure_check.errors %}
+                <div class="alert alert-danger">
+                  <div class="fw-semibold mb-1">以下事项尚未完成</div>
+                  <ul class="mb-0 ps-3">
+                    {% for error in closure_check.errors %}<li>{{ error }}</li>{% endfor %}
+                  </ul>
+                </div>
+              {% else %}
+                <div class="alert alert-success py-2">
+                  <i class="bi bi-check-circle me-1"></i>财务清算条件已满足
+                </div>
+              {% endif %}
+              {% if closure_check.warnings %}
+                <div class="alert alert-warning">
+                  <div class="fw-semibold mb-1">关闭前请确认</div>
+                  <ul class="mb-0 ps-3">
+                    {% for warning in closure_check.warnings %}<li>{{ warning }}</li>{% endfor %}
+                  </ul>
+                </div>
+              {% endif %}
+              <div>
+                <label class="form-label">清算说明（可选）</label>
+                <textarea class="form-control" name="close_note" rows="3" placeholder="例如：应收尾差已确认坏账、余额已转出等"></textarea>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">暂不关闭</button>
+              <button class="btn btn-danger" type="submit" {% if not closure_check.can_close %}disabled{% endif %}>
+                确认清算并关闭
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  {% endif %}
 </div>
 {% endblock %}
 

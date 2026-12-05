@@ -1017,6 +1017,84 @@ class TestFinanceCalculation:
         assert dividend_tx.attachments[0].filename == "dividend-voucher.jpg"
 
 
+class TestProjectLifecycle:
+    def test_completed_project_requires_dividend_and_zero_balance_before_close(self, client):
+        seed = get_seed()
+        p = Project(
+            name="ProjLifecycleClose",
+            expected_income_cents=1_000_000,
+            broker_fee_mode="percent",
+            broker_fee_direction="we_pay_separate",
+            referral_ratio=Decimal("0"),
+            status="completed",
+            ended_at=_utcnow(),
+            can_dividend=True,
+            leader_user_id=seed["users"]["admin"],
+            planned_start_date=date(2026, 1, 1),
+            planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(p)
+        _db.session.flush()
+        _db.session.add(ProjectMember(
+            project_id=p.id,
+            user_id=seed["users"]["wang"],
+        ))
+        _db.session.add(Transaction(
+            project_id=p.id,
+            status="active",
+            type="income",
+            amount_cents=1_000_000,
+            occur_date=date.today(),
+            settled=True,
+            counterparty="业主[甲方]",
+            created_by_user_id=seed["users"]["admin"],
+        ))
+        _db.session.commit()
+
+        login(client, "admin", "admin123!")
+        client.post(
+            f"/projects/{p.id}/close",
+            data={"close_note": "首次关闭尝试"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "completed"
+
+        client.post(
+            f"/projects/{p.id}/dividend",
+            data={f"amount_{seed['users']['wang']}": "10000.00"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "completed"
+
+        client.post(
+            f"/projects/{p.id}/close",
+            data={"close_note": "分红完成，账户余额为0"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "closed"
+        assert p.closed_at is not None
+
+        tx_count = Transaction.query.filter_by(project_id=p.id).count()
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": p.id,
+                "type": "income",
+                "amount_yuan": "1.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "其他（收入）",
+                "note": "关闭后不应允许新增",
+            },
+            follow_redirects=True,
+        )
+        assert Transaction.query.filter_by(project_id=p.id).count() == tx_count
+
+
 class TestPendingApprovals:
     """「待我处理」：登录弹窗 + 铃铛待办 + 待办页一键同意。"""
 
@@ -1127,7 +1205,7 @@ class TestPendingApprovals:
             follow_redirects=True,
         )
         _db.session.refresh(p)
-        assert p.status == "ended"
+        assert p.status == "completed"
 
 
 class TestPhoneAndSms:
@@ -1302,8 +1380,9 @@ class TestPhoneAndSms:
         assert len(plans) == 1 and plans[0].pending_count >= 1
 
         # 没有待办的人不提醒
-        si2 = _db.session.get(User, seed["users"]["zhuo"])
-        si2.phone = "13800000003"
+        si2 = User(username="sms_no_pending", phone="13800000003", role="viewer", is_active=True)
+        si2.set_password("123456!")
+        _db.session.add(si2)
         _db.session.commit()
         plans2, skipped2 = build_alert_plans(user_id=si2.id)
         assert plans2 == [] and skipped2["no_pending"] == 1
@@ -2063,8 +2142,8 @@ class TestLogicAuditFixes:
         assert "12,345.67" in unlimited_included
         assert "已额外包含" in unlimited_included
 
-    def test_project_form_ended_status_sets_ended_at(self, client):
-        """编辑页选「已结束」要写成 ended + ended_at，而不是系统不认的 closed。"""
+    def test_project_form_completed_status_sets_ended_at(self, client):
+        """编辑页选「已完工待清算」要写入 completed + ended_at。"""
         seed = get_seed()
         p = Project(
             name="ProjStatusForm", expected_income_cents=100_000,
@@ -2093,10 +2172,10 @@ class TestLogicAuditFixes:
             "member_user_ids": [seed["users"]["admin"]],
         }
         login(client, "admin", "admin123!")
-        client.post(f"/projects/{p.id}/edit", data=dict(base, status="ended"),
+        client.post(f"/projects/{p.id}/edit", data=dict(base, status="completed"),
                     follow_redirects=True)
         _db.session.refresh(p)
-        assert p.status == "ended"
+        assert p.status == "completed"
         assert p.ended_at is not None
 
         # 改回进行中要清掉 ended_at

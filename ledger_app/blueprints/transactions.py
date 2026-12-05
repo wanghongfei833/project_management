@@ -83,7 +83,7 @@ def transactions_list():
 @login_required
 def transactions_new():
     form = TransactionForm()
-    projects = _accessible_projects_query().filter(Project.status != "ended").order_by(Project.name.asc()).all()
+    projects = _accessible_projects_query().filter(Project.status != "closed").order_by(Project.name.asc()).all()
     if not projects:
         flash("暂无可登记流水的项目：请先加入某项目或由管理员创建项目。", "warning")
         return redirect(url_for("main.projects_list"))

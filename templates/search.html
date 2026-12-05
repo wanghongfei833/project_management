@@ -35,7 +35,7 @@
           {% for p in projects %}
             <tr>
               <td class="fw-semibold">{{ p.name }}</td>
-              <td>{% if p.status == 'ended' %}<span class="badge text-bg-secondary">已终止</span>{% else %}<span class="badge text-bg-success">进行中</span>{% endif %}</td>
+              <td><span class="badge {% if p.status == 'open' %}text-bg-success{% elif p.status == 'closed' %}text-bg-secondary{% elif p.status == 'terminated' %}text-bg-danger{% else %}text-bg-warning{% endif %}">{{ project_status_label(p.status) }}</span></td>
               <td class="text-end">
                 <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.project_detail', project_id=p.id) }}">详情</a>
               </td>

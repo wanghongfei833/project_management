@@ -146,7 +146,10 @@ class ShareholdingPeriod(db.Model):
 
 class ProjectStatus(str, Enum):
     OPEN = "open"
+    COMPLETED = "completed"
+    TERMINATED = "terminated"
     CLOSED = "closed"
+    LEGACY_ENDED = "ended"
 
 
 class Project(db.Model):
@@ -165,6 +168,9 @@ class Project(db.Model):
     note = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     ended_at = db.Column(db.DateTime, nullable=True)
+    closed_at = db.Column(db.DateTime, nullable=True)
+    terminated_at = db.Column(db.DateTime, nullable=True)
+    close_note = db.Column(db.Text, nullable=True)
     parent_project_id = db.Column(db.Integer, db.ForeignKey("projects.id"), nullable=True, index=True)
     can_dividend = db.Column(db.Boolean, nullable=False, default=True)
 

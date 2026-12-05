@@ -5,7 +5,7 @@
       项目资金池
       <span class="project-badge gray">保管人：{{ fund_pool.custodian.username if fund_pool.custodian else '未设置' }}</span>
     </div>
-    {% if can_manage_fund_pool and project.status != 'ended' %}
+    {% if can_manage_fund_pool and project.status != 'closed' %}
       <div class="project-actions">
         <button class="btn btn-sm btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#fundTransferModal">
           <i class="bi bi-arrow-left-right me-1"></i>资金划转
@@ -52,7 +52,7 @@
             <th>方式</th>
             <th>经办人</th>
             <th>备注 / 凭证</th>
-            {% if can_manage_fund_pool and project.status != 'ended' %}<th></th>{% endif %}
+            {% if can_manage_fund_pool and project.status != 'closed' %}<th></th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -82,7 +82,7 @@
                   {% if not transfer.note %}<span class="text-muted">无</span>{% endif %}
                 {% endif %}
               </td>
-              {% if can_manage_fund_pool and project.status != 'ended' %}
+              {% if can_manage_fund_pool and project.status != 'closed' %}
                 <td class="text-end">
                   <form method="post"
                         action="{{ url_for('main.fund_pool_transfer_void', project_id=project.id, transfer_id=transfer.id) }}"
@@ -102,7 +102,7 @@
   </div>
 </div>
 
-{% if can_manage_fund_pool and project.status != 'ended' %}
+{% if can_manage_fund_pool and project.status != 'closed' %}
   <div class="modal fade" id="fundTransferModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-centered">
       <div class="modal-content">

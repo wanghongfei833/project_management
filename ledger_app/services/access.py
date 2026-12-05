@@ -106,8 +106,15 @@ def _is_project_leader(user_id: int, project_id: int) -> bool:
 
 def _check_project_not_ended(project) -> bool:
     """检查项目是否已终止，已终止则 flash 提示并返回 False。"""
-    if getattr(project, "status", None) == "ended":
-        flash("项目已终止，不可执行此操作", "danger")
+    if getattr(project, "status", None) == "closed":
+        flash("项目已清算关闭，不可再修改流水或资金", "danger")
+        return False
+    return True
+
+
+def _check_project_open(project) -> bool:
+    if getattr(project, "status", None) != "open":
+        flash("只有进行中的项目可以执行此操作", "danger")
         return False
     return True
 

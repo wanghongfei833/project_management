@@ -119,10 +119,10 @@ def dashboard():
     active_count = 0
     ended_count = 0
     for p in projects:
-        if p.status == "ended":
-            ended_count += 1
-        else:
+        if p.status == "open":
             active_count += 1
+        else:
+            ended_count += 1
         received_gross = (
             db.session.query(db.func.coalesce(db.func.sum(Transaction.amount_cents), 0))
             .filter(
@@ -149,7 +149,7 @@ def dashboard():
         # 已终止项目：计算分红数据
         div_paid = 0
         div_remaining = 0
-        if p.status == "ended" and p.can_dividend:
+        if p.status != "open" and p.can_dividend:
             dm = dividend_metrics(p.id, received_net_cents=int(fin["received_net_cents"]))
             div_paid = dm.paid_cents
             div_remaining = dm.remaining_cents
@@ -169,10 +169,10 @@ def dashboard():
             "dividend_remaining": div_remaining,
             "has_linked_projects": bool(link_summary.children),
         }
-        if p.status == "ended":
-            ended_rows.append(row)
-        else:
+        if p.status == "open":
             active_rows.append(row)
+        else:
+            ended_rows.append(row)
 
     # 已终止项目：按"还有未分红"置顶
     ended_rows.sort(key=lambda r: (0 if r["dividend_remaining"] > 0 else 1, r["project"].id or 0), reverse=True)
@@ -205,7 +205,7 @@ def dashboard():
     project_tree_rows = [
         item
         for item in _visible_project_tree(active_projects, project_links)
-        if item["project"].status != "ended"
+        if item["project"].status == "open"
     ]
     for item in project_tree_rows:
         item["row"] = active_row_by_project_id.get(int(item["project"].id))

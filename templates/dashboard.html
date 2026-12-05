@@ -461,7 +461,7 @@
       <div class="dashboard-kpi-icon"><i class="bi bi-folder2-open"></i></div>
       <div class="dashboard-kpi-label">项目概况</div>
       <div class="dashboard-kpi-value">{{ active_count }} <span style="font-size:.8rem;font-weight:600;">进行中</span></div>
-      <div class="dashboard-kpi-note">{{ ended_count }} 个已终止项目</div>
+      <div class="dashboard-kpi-note">{{ ended_count }} 个完工/关闭项目</div>
     </div>
   </div>
 
@@ -583,7 +583,7 @@
                     <button class="btn btn-sm btn-outline-secondary py-0" type="button" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-three-dots"></i></button>
                     <ul class="dropdown-menu dropdown-menu-end shadow">
                       <li><a class="dropdown-item" href="{{ url_for('main.project_detail', project_id=item.project.id) }}"><i class="bi bi-eye me-2"></i>查看项目</a></li>
-                      {% if is_admin and item.project.status != 'ended' %}
+                      {% if is_admin and item.project.status != 'closed' %}
                         <li><a class="dropdown-item" href="{{ url_for('main.projects_edit', project_id=item.project.id) }}"><i class="bi bi-pencil me-2"></i>编辑项目</a></li>
                       {% endif %}
                     </ul>
@@ -607,7 +607,7 @@
   {% if ended_rows %}
     <div class="dashboard-ended">
       <button class="dashboard-ended-trigger" type="button" data-bs-toggle="collapse" data-bs-target="#endedProjectsCollapse" aria-expanded="false" aria-controls="endedProjectsCollapse">
-        <span class="fw-semibold"><i class="bi bi-archive me-2"></i>已终止项目（{{ ended_rows|length }}）</span>
+        <span class="fw-semibold"><i class="bi bi-archive me-2"></i>已完工与关闭项目（{{ ended_rows|length }}）</span>
         <span class="small text-muted">查看历史项目结算与分红 <i class="bi bi-chevron-down ms-1"></i></span>
       </button>
       <div id="endedProjectsCollapse" class="collapse">
@@ -629,6 +629,7 @@
                 <tr>
                   <td>
                     <a class="dashboard-project-link" href="{{ url_for('main.project_detail', project_id=row.project.id) }}">{{ row.project.name }}</a>
+                    <span class="dashboard-badge {% if row.project.status == 'closed' %}gray{% elif row.project.status == 'terminated' %}red{% else %}amber{% endif %} ms-1">{{ project_status_label(row.project.status) }}</span>
                     {% if has_remaining %}<span class="dashboard-badge amber ms-1">待分红</span>{% endif %}
                   </td>
                   <td class="text-end">¥ {{ row.received_net_cents|money }}</td>

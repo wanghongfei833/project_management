@@ -52,7 +52,7 @@
     {% if include_open_projects %}
       <span class="badge text-bg-info">已额外包含 {{ included_open_project_count }} 个进行中项目</span>
     {% else %}
-      未终止项目默认不统计，可勾选「包含进行中项目的收入」。
+      未完工项目默认不统计，可勾选「包含进行中项目的收入」。
     {% endif %}
   </div>
 
@@ -84,7 +84,7 @@
               {% else %}
                 <tr>
                   <td colspan="4" class="text-muted">
-                    {% if ranged %}该时间范围内没有已终止项目的收入记录{% else %}暂无收入记录{% endif %}
+                    {% if ranged %}该时间范围内没有已完工项目的收入记录{% else %}暂无收入记录{% endif %}
                   </td>
                 </tr>
               {% endfor %}
