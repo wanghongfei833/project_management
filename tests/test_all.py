@@ -953,6 +953,69 @@ class TestFinanceCalculation:
         # 提交后应看到成功提示
         assert rv.status_code == 200
 
+    def test_dividend_can_upload_voucher(self, client):
+        import io
+
+        seed = get_seed()
+        p = Project(
+            name="ProjDividendVoucher",
+            expected_income_cents=100_000,
+            broker_fee_mode="percent",
+            broker_fee_direction="we_pay_separate",
+            referral_ratio=Decimal("0"),
+            status="ended",
+            ended_at=_utcnow(),
+            can_dividend=True,
+            leader_user_id=seed["users"]["admin"],
+            planned_start_date=date(2026, 1, 1),
+            planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(p)
+        _db.session.flush()
+        _db.session.add(ProjectMember(
+            project_id=p.id,
+            user_id=seed["users"]["wang"],
+        ))
+        _db.session.add(Transaction(
+            project_id=p.id,
+            status="active",
+            type="income",
+            amount_cents=100_000,
+            occur_date=date.today(),
+            settled=True,
+            counterparty="业主[甲方]",
+            created_by_user_id=seed["users"]["admin"],
+        ))
+        _db.session.commit()
+
+        login(client, "admin", "admin123!")
+        rv = client.post(
+            f"/projects/{p.id}/dividend",
+            data={
+                f"amount_{seed['users']['wang']}": "100.00",
+                "attachments": (
+                    io.BytesIO(b"fake-dividend-voucher"),
+                    "dividend-voucher.jpg",
+                ),
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert rv.status_code == 200
+        dividend_tx = (
+            Transaction.query
+            .filter(
+                Transaction.project_id == p.id,
+                Transaction.type == "expense",
+                Transaction.note.like("[DIVIDEND]%"),
+            )
+            .order_by(Transaction.id.desc())
+            .first()
+        )
+        assert dividend_tx is not None
+        assert len(dividend_tx.attachments) == 1
+        assert dividend_tx.attachments[0].filename == "dividend-voucher.jpg"
+
 
 class TestPendingApprovals:
     """「待我处理」：登录弹窗 + 铃铛待办 + 待办页一键同意。"""

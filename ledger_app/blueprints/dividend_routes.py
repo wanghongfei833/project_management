@@ -97,7 +97,7 @@ def project_dividend_post(project_id: int):
         raw = request.form.get(key, "").strip()
         if raw:
             try:
-                amt_cents = yuan_to_cents(Decimal(raw))
+                amt_cents = yuan_to_cents(raw)
             except Exception:
                 continue
             if amt_cents > 0:
@@ -151,6 +151,7 @@ def project_dividend_post(project_id: int):
     )
     db.session.add(tx)
     db.session.flush()
+    attached_count = _save_transaction_attachments(tx)
 
     for u, amt in dividend_items:
         db.session.add(ProjectDividendDistribution(
@@ -163,9 +164,16 @@ def project_dividend_post(project_id: int):
     _log_project_activity(
         int(p.id), "dividend.payout",
         f"批量分红 ¥{format_cents(int(total_amt))} → {member_names}",
-        detail=f"transaction_id={tx.id}",
+        detail=(
+            f"transaction_id={tx.id}；凭证 {attached_count} 个"
+            if attached_count
+            else f"transaction_id={tx.id}"
+        ),
     )
     db.session.commit()
-    flash(f"分红完成：¥{format_cents(int(total_amt))} 分给 {len(dividend_items)} 人", "success")
+    message = f"分红完成：¥{format_cents(int(total_amt))} 分给 {len(dividend_items)} 人"
+    if attached_count:
+        message += f"，已上传 {attached_count} 个凭证"
+    flash(message, "success")
     return redirect(url_for("main.project_dividend_page", project_id=p.id))
 

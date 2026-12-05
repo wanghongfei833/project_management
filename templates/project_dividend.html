@@ -58,7 +58,7 @@
             <span class="text-muted small ms-2">剩余可分红：<strong id="remaining-display">¥ {{ dividend_remaining_cents|money }}</strong></span>
           </div>
         </div>
-        <form id="dividend-form" method="post" action="{{ url_for('main.project_dividend_post', project_id=project.id) }}" onsubmit="return validateDividend();">
+        <form id="dividend-form" method="post" enctype="multipart/form-data" action="{{ url_for('main.project_dividend_post', project_id=project.id) }}" onsubmit="return validateDividend();">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="table-responsive">
             <table class="table data-table align-middle" id="dividend-table">
@@ -87,6 +87,11 @@
                 {% endfor %}
               </tbody>
             </table>
+          </div>
+          <div class="mt-3">
+            {% from "_upload.html" import upload_field %}
+            <label class="form-label">分红凭证（可选）</label>
+            {{ upload_field("attachments_dividend", "可上传银行回单、转账截图、签收单等，支持拖拽和 Ctrl+V 粘贴。") }}
           </div>
           <div class="d-flex gap-2 mt-2">
             <button type="submit" class="btn btn-success">确认分红</button>
