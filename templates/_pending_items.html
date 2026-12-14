@@ -1,10 +1,11 @@
 {# 待办条目列表；调用方需要先定义 items（PendingItem 列表） #}
 {% for item in items %}
   <div class="list-group-item d-flex justify-content-between align-items-start gap-2 py-2">
-    <div class="flex-grow-1">
+    <a class="pending-item-link flex-grow-1" href="{{ item.detail_url }}">
       <div class="d-flex align-items-center flex-wrap gap-2">
         <span class="badge text-bg-secondary">{{ item.label }}</span>
-        <a class="fw-semibold text-decoration-none" href="{{ item.detail_url }}">{{ item.project_name }}</a>
+        <span class="fw-semibold pending-item-title">{{ item.project_name }}</span>
+        <i class="bi bi-chevron-right small text-muted"></i>
       </div>
       <div class="small mt-1">{{ item.summary }}</div>
       <div class="text-muted" style="font-size:.75rem;">
@@ -14,7 +15,7 @@
         {%- elif item.all_members_approved %} · 全部成员已同意
         {%- endif %}
       </div>
-    </div>
+    </a>
     <div class="flex-shrink-0">
       <div class="d-flex flex-wrap align-items-center justify-content-end gap-1">
         {% if item.can_ordinary_vote %}

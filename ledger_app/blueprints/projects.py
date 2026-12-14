@@ -565,7 +565,6 @@ def project_detail(project_id: int):
         .filter(query_pid_filter)
         .filter(Transaction.is_void.is_(False), Transaction.status == "pending")
         .order_by(Transaction.created_at.desc(), Transaction.id.desc())
-        .limit(50)
         .all()
     )
     open_edit_reqs = (

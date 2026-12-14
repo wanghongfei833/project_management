@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from flask import url_for
+from sqlalchemy import and_, or_
 
 from .extensions import db
 from .models import (
@@ -89,6 +90,36 @@ def _type_label(tx_type: str) -> str:
 
 def _fmt_date(value) -> str:
     return value.strftime("%Y-%m-%d") if value else "—"
+
+
+def _project_detail_url(
+    project_id: int, anchor: str, **query: int | str
+) -> str:
+    return _url(
+        "main.project_detail",
+        project_id=int(project_id),
+        _anchor=anchor,
+        **query,
+    )
+
+
+def _transaction_page(tx: Transaction, *, per_page: int = 40) -> int:
+    """计算流水在项目详情分页中的页码，确保修改/删除待办能直接定位到该行。"""
+    if not tx.project_id:
+        return 1
+    before_count = Transaction.query.filter(
+        Transaction.project_id == int(tx.project_id),
+        Transaction.is_void.is_(False),
+        Transaction.status == "active",
+        or_(
+            Transaction.occur_date > tx.occur_date,
+            and_(
+                Transaction.occur_date == tx.occur_date,
+                Transaction.id > tx.id,
+            ),
+        ),
+    ).count()
+    return before_count // per_page + 1
 
 
 def _usernames(user_ids) -> dict[int, str]:
@@ -190,8 +221,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         "main.transactions_create_approve",
                         transaction_id=tx.id,
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, f"pending-tx-{tx.id}"
                     ),
                     **_view_fields(view),
                 )
@@ -236,8 +267,10 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         "main.transactions_edit_approve",
                         transaction_id=tx.id,
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id,
+                        f"transaction-{tx.id}",
+                        tx_page=_transaction_page(tx),
                     ),
                     **_view_fields(view),
                 )
@@ -283,8 +316,10 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         "main.transactions_delete_approve",
                         transaction_id=tx.id,
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id,
+                        f"transaction-{tx.id}",
+                        tx_page=_transaction_page(tx),
                     ),
                     **_view_fields(view),
                 )
@@ -326,8 +361,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         project_id=project.id,
                         adjustment_id=adj.id,
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, f"adjustment-{adj.id}"
                     ),
                     **_view_fields(view),
                 )
@@ -361,8 +396,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     approve_url=_url(
                         "main.project_end_approve", project_id=project.id
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, "project-end-request"
                     ),
                     **_view_fields(view),
                 )
@@ -398,8 +433,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     approve_url=_url(
                         "main.project_revive_approve", project_id=project.id
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, "project-revive-request"
                     ),
                     **_view_fields(view),
                 )
@@ -435,8 +470,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     approve_url=_url(
                         "main.projects_delete_approve", project_id=project.id
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, "project-delete-request"
                     ),
                     **_view_fields(view),
                 )
@@ -478,8 +513,8 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         "main.project_end_date_change_approve",
                         project_id=project.id,
                     ),
-                    detail_url=_url(
-                        "main.project_detail", project_id=project.id
+                    detail_url=_project_detail_url(
+                        project.id, "endDateModal"
                     ),
                     **_view_fields(view),
                 )

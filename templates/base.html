@@ -203,6 +203,26 @@
         padding: .85rem 1rem;
         border-color: #edf0f3;
       }
+      .pending-item-link {
+        display: block;
+        color: inherit;
+        text-decoration: none;
+        border-radius: 8px;
+        transition: color .16s ease, background-color .16s ease;
+      }
+      .pending-item-link:hover {
+        color: inherit;
+      }
+      .pending-item-link:hover .pending-item-title,
+      .pending-item-link:focus-visible .pending-item-title {
+        color: var(--brand-primary);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .pending-item-link:focus-visible {
+        outline: 2px solid rgba(31, 79, 120, .32);
+        outline-offset: 3px;
+      }
       main.container > form.card {
         overflow: hidden;
         border-radius: 14px;

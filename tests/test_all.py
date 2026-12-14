@@ -214,6 +214,17 @@ class TestDashboard:
         rv = client.get("/")
         assert rv.status_code == 200
 
+    def test_dashboard_project_rows_are_full_clickable_without_action_column(self, client):
+        seed = get_seed()
+        login(client, "admin", "admin123!")
+        html = client.get("/").get_data(as_text=True)
+        assert "点击整行进入项目" in html
+        assert 'class="dashboard-project-row is-clickable' in html
+        assert f'href="/projects/{seed["projects"]["A"]}"' in html
+        assert f'aria-label="进入项目 ProjA"' in html
+        assert f'/projects/{seed["projects"]["A"]}/edit' not in html
+        assert ">操作<" not in html
+
     def test_unpaid_top10_uses_root_projects_without_duplicate_children(self, client):
         login(client, "admin", "admin123!")
         rv = client.get("/")
@@ -1195,7 +1206,12 @@ class TestPendingApprovals:
         assert "ProjTodo" in html
         assert "成员同意 0/2" in html
         assert f"/transactions/{tx.id}/create-approve" in html
+        assert f'href="/projects/{p.id}#pending-tx-{tx.id}"' in html
         assert "普通同意" in html
+
+        project_html = client.get(f"/projects/{p.id}").data.decode("utf-8")
+        assert f'id="pending-tx-{tx.id}"' in project_html
+        assert f'id="transaction-{tx.id}"' not in project_html
 
         # B（wang，负责人）登录：登录后第一次打开页面弹窗，第二次不再弹
         rv = self._switch_user(client, "wang")
@@ -3398,6 +3414,53 @@ class TestMultiMemberApprovalRules:
         ).one()
         assert override.approver_role == "admin"
 
+    def test_pending_edit_link_targets_the_correct_transaction_page(self, client):
+        seed = get_seed()
+        p = self._project("ProjPendingDeepLinkPage", leader="wang")
+        txs = [
+            Transaction(
+                project_id=p.id,
+                status="active",
+                type="income",
+                amount_cents=100_000,
+                occur_date=date.today(),
+                settled=True,
+                fund_account=FundAccount.PUBLIC.value,
+                counterparty="业主[甲方]",
+                note=f"分页流水 {index}",
+                created_by_user_id=seed["users"]["si"],
+            )
+            for index in range(41)
+        ]
+        _db.session.add_all(txs)
+        _db.session.commit()
+        first_tx = txs[0]
+
+        login(client, "si")
+        client.post(
+            f"/transactions/{first_tx.id}/edit",
+            data={
+                "type": "income",
+                "amount_yuan": "1100.00",
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "第二页待审批修改",
+            },
+            follow_redirects=True,
+        )
+        html = client.get("/approvals").get_data(as_text=True)
+        assert (
+            f'/projects/{p.id}?tx_page=2#transaction-{first_tx.id}'
+            in html
+        )
+        project_html = client.get(
+            f"/projects/{p.id}?tx_page=2"
+        ).get_data(as_text=True)
+        assert f'id="transaction-{first_tx.id}"' in project_html
+
     def test_other_seven_request_types_use_the_same_approval_engine(self, client):
         seed = get_seed()
         p = self._project("ProjAllApprovalTypes", leader="wang")
@@ -3439,6 +3502,14 @@ class TestMultiMemberApprovalRules:
             transaction_id=tx.id, status="open"
         ).one()
         assert TransactionEditApproval.query.filter_by(request_id=edit_req.id).count() == 0
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert (
+            f'/projects/{pid}?tx_page=1#transaction-{tx.id}'
+            in approvals_html
+        )
+        assert f'id="transaction-{tx.id}"' in client.get(
+            f"/projects/{pid}"
+        ).get_data(as_text=True)
         client.post("/logout")
         login(client, "wang")
         client.post(
@@ -3458,6 +3529,11 @@ class TestMultiMemberApprovalRules:
             transaction_id=tx.id, status="open"
         ).one()
         assert TransactionDeleteApproval.query.filter_by(request_id=delete_req.id).count() == 0
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert (
+            f'/projects/{pid}?tx_page=1#transaction-{tx.id}'
+            in approvals_html
+        )
         client.post("/logout")
         login(client, "admin", "admin123!")
         client.post(
@@ -3483,6 +3559,11 @@ class TestMultiMemberApprovalRules:
         assert ApprovalRequestVoter.query.filter_by(
             request_type=APPROVAL_PROJECT_ADJUST, request_id=adj.id
         ).count() == 3
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert f'/projects/{pid}#adjustment-{adj.id}' in approvals_html
+        assert f'id="adjustment-{adj.id}"' in client.get(
+            f"/projects/{pid}"
+        ).get_data(as_text=True)
         client.post("/logout")
         login(client, "wang")
         client.post(
@@ -3507,6 +3588,8 @@ class TestMultiMemberApprovalRules:
         assert ApprovalRequestVoter.query.filter_by(
             request_type=APPROVAL_PROJECT_END_DATE, request_id=date_req.id
         ).count() == 3
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert f'/projects/{pid}#endDateModal' in approvals_html
         client.post("/logout")
         login(client, "wang")
         client.post(
@@ -3527,6 +3610,11 @@ class TestMultiMemberApprovalRules:
         assert ApprovalRequestVoter.query.filter_by(
             request_type=APPROVAL_PROJECT_END, request_id=end_req.id
         ).count() == 3
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert f'/projects/{pid}#project-end-request' in approvals_html
+        assert 'id="project-end-request"' in client.get(
+            f"/projects/{pid}"
+        ).get_data(as_text=True)
         client.post("/logout")
         login(client, "wang")
         client.post(
@@ -3547,6 +3635,8 @@ class TestMultiMemberApprovalRules:
         assert ApprovalRequestVoter.query.filter_by(
             request_type=APPROVAL_PROJECT_REVIVE, request_id=revive_req.id
         ).count() == 3
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert f'/projects/{pid}#project-revive-request' in approvals_html
         client.post(
             f"/projects/{pid}/revive-approve",
             data={"approval_mode": "ordinary"},
@@ -3581,6 +3671,8 @@ class TestMultiMemberApprovalRules:
             request_type=APPROVAL_PROJECT_DELETE,
             request_id=project_delete_req.id,
         ).count() == 3
+        approvals_html = client.get("/approvals").get_data(as_text=True)
+        assert f'/projects/{pid}#project-delete-request' in approvals_html
         client.post(
             f"/projects/{pid}/delete-approve",
             data={"approval_mode": "override"},
