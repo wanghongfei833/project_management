@@ -102,12 +102,16 @@
             <td class="text-end">
               {% set ereq = edit_req_by_tx.get(t.id) %}
               {% if ereq %}
+                {% set edit_view = edit_view_by_tx.get(t.id) %}
                 <div class="small text-muted mb-1">
-                  修改审批：流程 {{ 2 if edit_ready_by_tx.get(t.id) else 1 }}/2
-                  · {{ '已审核通过' if edit_ready_by_tx.get(t.id) else '等待负责人审核' }}
+                  修改审批：成员同意 {{ edit_view.approved_count if edit_view else 0 }}/{{ edit_view.total_count if edit_view else 0 }}
+                  {%- if edit_view and edit_view.override_approved %} · {{ edit_view.override_label }}
+                  {%- elif edit_view and edit_view.all_members_approved %} · 全部成员已同意
+                  {%- else %} · 进行中
+                  {%- endif %}
                 </div>
-                {% if edit_ready_by_tx.get(t.id) %}
-                  <span class="badge text-bg-success">已全部同意</span>
+                {% if edit_view and edit_view.is_approved %}
+                  <span class="badge text-bg-success">已审核通过</span>
                 {% else %}
                   <span class="badge text-bg-warning">审批中</span>
                 {% endif %}

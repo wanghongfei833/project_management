@@ -16,8 +16,10 @@ def _load_pending_approvals():
     except Exception:  # pragma: no cover - 待办统计失败不应影响正常页面
         current_app.logger.exception("计算待处理事项失败")
         all_items = []
-    g.pending_items = [i for i in all_items if not i.approved_by_me]
-    g.pending_waiting = [i for i in all_items if i.approved_by_me]
+    # 负责人/管理员即使已经点过普通同意，只要还没做管理审核或全员仍未同意，
+    # can_override 仍为 True，必须继续留在“待我处理”。
+    g.pending_items = [i for i in all_items if i.has_action]
+    g.pending_waiting = [i for i in all_items if not i.has_action]
     g.pending_count = len(g.pending_items)
     # 今天该写但还没写的日志（和待办一起在登录弹窗/待办页提醒）
     try:

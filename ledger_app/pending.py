@@ -1,11 +1,11 @@
 """「待我处理」审批事项汇总。
 
-把全站需要审批的申请收敛到一处：新增/修改/删除流水、追加应收、
-项目终止/复活/删除、计划结束日期变更。
+所有审批申请统一遵循：
 
-判定口径与各 approve 路由保持一致：**项目负责人或管理员任一同意即通过**。
-只有负责人、管理员以及申请人本人能看到对应申请。普通成员发起时会自动记录一条申请人同意，
-进入等待负责人处理；负责人自己发起时不会自动同意，必须再点击一次审核。
+- 普通成员在自己的待办中点击「普通同意」，全员同意后自动生效；
+- 项目负责人/管理员可点击独立的「负责人/管理员审核通过」立即生效；
+- 负责人/管理员先点过普通同意后，只要流程未完成，管理审核入口仍然保留；
+- admin 不计入普通成员人数。
 """
 from __future__ import annotations
 
@@ -16,35 +16,40 @@ from flask import url_for
 
 from .extensions import db
 from .models import (
+    APPROVAL_PROJECT_ADJUST,
+    APPROVAL_PROJECT_DELETE,
+    APPROVAL_PROJECT_END,
+    APPROVAL_PROJECT_END_DATE,
+    APPROVAL_PROJECT_REVIVE,
+    APPROVAL_TX_CREATE,
+    APPROVAL_TX_DELETE,
+    APPROVAL_TX_EDIT,
     Project,
-    ProjectAdjustmentApproval,
-    ProjectDeleteApproval,
     ProjectDeleteRequest,
-    ProjectEndApproval,
-    ProjectEndDateChangeApproval,
     ProjectEndDateChangeRequest,
     ProjectEndRequest,
     ProjectExpectedIncomeAdjustment,
     ProjectMember,
-    ProjectReviveApproval,
     ProjectReviveRequest,
     Role,
     Transaction,
-    TransactionCreateApproval,
     TransactionCreateRequest,
-    TransactionDeleteApproval,
     TransactionDeleteRequest,
-    TransactionEditApproval,
     TransactionEditRequest,
     TransactionType,
     User,
 )
-from .utils import format_cents
+from .services.approval_flow import (
+    ApprovalView,
+    approval_view,
+    build_approval_states,
+)
 from .services.fund_pool import fund_account_label
+from .utils import format_cents
 
 
 def _url(endpoint: str, **values) -> str:
-    """生成站内链接；定时任务等无请求上下文时返回空串（短信正文里用不到链接）。"""
+    """生成站内链接；定时任务等无请求上下文时返回空串。"""
     try:
         return url_for(endpoint, **values)
     except RuntimeError:
@@ -66,6 +71,16 @@ class PendingItem:
     approved_by_me: bool
     approved_count: int
     required_count: int
+    can_ordinary_vote: bool
+    can_override: bool
+    override_approved: bool
+    override_label: str
+    override_button_label: str
+    all_members_approved: bool
+
+    @property
+    def has_action(self) -> bool:
+        return bool(self.can_ordinary_vote or self.can_override)
 
 
 def _type_label(tx_type: str) -> str:
@@ -93,55 +108,44 @@ def _member_project_ids(user_id: int) -> set[int]:
     return {int(r[0]) for r in rows}
 
 
-def _approvals_by_request(model, key_name: str, key_values) -> dict[int, set[int]]:
-    """{请求 id: {已同意的 user_id}}。"""
-    values = [int(v) for v in key_values]
-    if not values:
-        return {}
-    key_col = getattr(model, key_name)
-    rows = db.session.query(key_col, model.user_id).filter(key_col.in_(values)).all()
-    out: dict[int, set[int]] = {}
-    for key, user_id in rows:
-        out.setdefault(int(key), set()).add(int(user_id))
-    return out
+def _view_fields(view: ApprovalView) -> dict:
+    return {
+        "approved_by_me": view.approved_by_me,
+        "approved_count": view.approved_count,
+        "required_count": view.total_count,
+        "can_ordinary_vote": view.can_ordinary_vote,
+        "can_override": view.can_override,
+        "override_approved": view.override_approved,
+        "override_label": view.override_label,
+        "override_button_label": view.override_button_label,
+        "all_members_approved": view.all_members_approved,
+    }
 
 
 def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[PendingItem]:
-    """返回该用户作为「审批人」或「发起人」可见的在途申请。
-
-    新审批规则：**管理员同意 或 项目负责人同意** 即通过。
-    所以只有负责人/管理员会作为审批人看到待办；其他成员只有在是发起人时
-    才会在「我已同意，等待负责人处理」里看到自己发起的申请。
-    """
+    """返回当前用户可处理的审批，以及自己已参与、仍在等待的审批。"""
     uid = int(user_id)
     leaders = {
         int(pid): (int(lid) if lid else None)
         for pid, lid in db.session.query(Project.id, Project.leader_user_id).all()
-    }
-    admin_ids = {
-        int(uid_)
-        for (uid_,) in db.session.query(User.id)
-        .filter(User.role == Role.ADMIN.value)
-        .all()
     }
     leader_pids = {pid for pid, lid in leaders.items() if lid == uid}
     my_project_ids = (
         None if is_admin_user else (_member_project_ids(uid) | leader_pids)
     )
 
-    def _required_count(pid) -> int:
-        return 1 if leaders.get(int(pid)) else 0
-
-    def _approved_count(pid, approved_ids) -> int:
-        leader = leaders.get(int(pid))
-        if not leader:
-            return 0
-        return 1 if (leader in approved_ids or (approved_ids & admin_ids)) else 0
-
     def in_scope(project_id) -> bool:
         if is_admin_user:
             return True
         return my_project_ids is not None and int(project_id) in my_project_ids
+
+    def view_for(request_type: str, req, project_id: int, states) -> ApprovalView:
+        return approval_view(
+            states[int(req.id)],
+            viewer_id=uid,
+            viewer_is_admin=is_admin_user,
+            leader_user_id=leaders.get(int(project_id)),
+        )
 
     items: list[PendingItem] = []
 
@@ -162,12 +166,12 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[2].id)]
     if rows:
-        approvals = _approvals_by_request(
-            TransactionCreateApproval, "request_id", [r[1].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_TX_CREATE, [r[1] for r in rows]
         )
         names = _usernames({r[1].created_by_user_id for r in rows})
         for tx, req, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(APPROVAL_TX_CREATE, req, project.id, states)
             items.append(
                 PendingItem(
                     kind="tx_create",
@@ -183,12 +187,13 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
-                        "main.transactions_create_approve", transaction_id=tx.id
+                        "main.transactions_create_approve",
+                        transaction_id=tx.id,
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
@@ -205,12 +210,12 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[2].id)]
     if rows:
-        approvals = _approvals_by_request(
-            TransactionEditApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_TX_EDIT, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, tx, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(APPROVAL_TX_EDIT, req, project.id, states)
             items.append(
                 PendingItem(
                     kind="tx_edit",
@@ -228,19 +233,23 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
-                        "main.transactions_edit_approve", transaction_id=tx.id
+                        "main.transactions_edit_approve",
+                        transaction_id=tx.id,
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
     # ---- 3. 删除流水 ----
     rows = (
         db.session.query(TransactionDeleteRequest, Transaction, Project)
-        .join(Transaction, Transaction.id == TransactionDeleteRequest.transaction_id)
+        .join(
+            Transaction,
+            Transaction.id == TransactionDeleteRequest.transaction_id,
+        )
         .join(Project, Project.id == TransactionDeleteRequest.project_id)
         .filter(
             TransactionDeleteRequest.status == "open",
@@ -250,12 +259,12 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[2].id)]
     if rows:
-        approvals = _approvals_by_request(
-            TransactionDeleteApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_TX_DELETE, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, tx, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(APPROVAL_TX_DELETE, req, project.id, states)
             items.append(
                 PendingItem(
                     kind="tx_delete",
@@ -271,30 +280,36 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
-                        "main.transactions_delete_approve", transaction_id=tx.id
+                        "main.transactions_delete_approve",
+                        transaction_id=tx.id,
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
     # ---- 4. 追加应收 ----
     rows = (
         db.session.query(ProjectExpectedIncomeAdjustment, Project)
-        .join(Project, Project.id == ProjectExpectedIncomeAdjustment.project_id)
+        .join(
+            Project,
+            Project.id == ProjectExpectedIncomeAdjustment.project_id,
+        )
         .filter(ProjectExpectedIncomeAdjustment.status == "pending")
         .all()
     )
     rows = [r for r in rows if in_scope(r[1].id)]
     if rows:
-        approvals = _approvals_by_request(
-            ProjectAdjustmentApproval, "adjustment_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_PROJECT_ADJUST, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for adj, project in rows:
-            approved = approvals.get(int(adj.id), set())
+            view = view_for(
+                APPROVAL_PROJECT_ADJUST, adj, project.id, states
+            )
             note = f"（{adj.note}）" if adj.note else ""
             items.append(
                 PendingItem(
@@ -311,14 +326,14 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                         project_id=project.id,
                         adjustment_id=adj.id,
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
-    # ---- 5. 项目终止 ----
+    # ---- 5. 项目完工 ----
     rows = (
         db.session.query(ProjectEndRequest, Project)
         .join(Project, Project.id == ProjectEndRequest.project_id)
@@ -327,29 +342,29 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[1].id)]
     if rows:
-        approvals = _approvals_by_request(
-            ProjectEndApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_PROJECT_END, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(APPROVAL_PROJECT_END, req, project.id, states)
             items.append(
                 PendingItem(
                     kind="project_end",
-                    label="项目终止",
+                    label="项目完工",
                     project_id=int(project.id),
                     project_name=project.name,
-                    summary="终止项目，通过后冻结为只读",
+                    summary="完工后进入财务清算",
                     requester=names.get(int(req.created_by_user_id or 0), "—"),
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
                         "main.project_end_approve", project_id=project.id
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
@@ -362,33 +377,35 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[1].id)]
     if rows:
-        approvals = _approvals_by_request(
-            ProjectReviveApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_PROJECT_REVIVE, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(
+                APPROVAL_PROJECT_REVIVE, req, project.id, states
+            )
             items.append(
                 PendingItem(
                     kind="project_revive",
                     label="项目复活",
                     project_id=int(project.id),
                     project_name=project.name,
-                    summary="复活项目，通过后恢复为进行中",
+                    summary="复活后恢复为进行中",
                     requester=names.get(int(req.created_by_user_id or 0), "—"),
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
                         "main.project_revive_approve", project_id=project.id
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
-    # ---- 7. 项目删除 ----
+    # ---- 7. 删除项目 ----
     rows = (
         db.session.query(ProjectDeleteRequest, Project)
         .join(Project, Project.id == ProjectDeleteRequest.project_id)
@@ -397,12 +414,14 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
     )
     rows = [r for r in rows if in_scope(r[1].id)]
     if rows:
-        approvals = _approvals_by_request(
-            ProjectDeleteApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_PROJECT_DELETE, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(
+                APPROVAL_PROJECT_DELETE, req, project.id, states
+            )
             items.append(
                 PendingItem(
                     kind="project_delete",
@@ -416,28 +435,33 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     approve_url=_url(
                         "main.projects_delete_approve", project_id=project.id
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
     # ---- 8. 计划结束日期变更 ----
     rows = (
         db.session.query(ProjectEndDateChangeRequest, Project)
-        .join(Project, Project.id == ProjectEndDateChangeRequest.project_id)
+        .join(
+            Project,
+            Project.id == ProjectEndDateChangeRequest.project_id,
+        )
         .filter(ProjectEndDateChangeRequest.status == "open")
         .all()
     )
     rows = [r for r in rows if in_scope(r[1].id)]
     if rows:
-        approvals = _approvals_by_request(
-            ProjectEndDateChangeApproval, "request_id", [r[0].id for r in rows]
+        states = build_approval_states(
+            APPROVAL_PROJECT_END_DATE, [r[0] for r in rows]
         )
         names = _usernames({r[0].created_by_user_id for r in rows})
         for req, project in rows:
-            approved = approvals.get(int(req.id), set())
+            view = view_for(
+                APPROVAL_PROJECT_END_DATE, req, project.id, states
+            )
             items.append(
                 PendingItem(
                     kind="project_end_date",
@@ -451,22 +475,28 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
                     requester_id=int(req.created_by_user_id or 0),
                     created_at=req.created_at,
                     approve_url=_url(
-                        "main.project_end_date_change_approve", project_id=project.id
+                        "main.project_end_date_change_approve",
+                        project_id=project.id,
                     ),
-                    detail_url=_url("main.project_detail", project_id=project.id),
-                    approved_by_me=uid in approved,
-                    approved_count=_approved_count(int(project.id), approved),
-                    required_count=_required_count(int(project.id)),
+                    detail_url=_url(
+                        "main.project_detail", project_id=project.id
+                    ),
+                    **_view_fields(view),
                 )
             )
 
-    # 只保留：我是审批人（负责人/管理员）的，或我是发起人的
+    # 只展示：我能投票、我能管理审核、我已投票等待、或我发起的申请。
     items = [
         it
         for it in items
-        if is_admin_user or it.project_id in leader_pids or it.requester_id == uid
+        if (
+            is_admin_user
+            or it.has_action
+            or it.approved_by_me
+            or it.requester_id == uid
+            or it.project_id in leader_pids
+        )
     ]
-    # 新的排前面
     items.sort(
         key=lambda i: (i.created_at is not None, i.created_at or datetime.min),
         reverse=True,

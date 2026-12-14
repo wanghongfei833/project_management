@@ -92,12 +92,22 @@ def _project_leader_user_id(project_id: int) -> int | None:
 
 
 def _approval_required_user_ids(project_id: int) -> set[int]:
-    """需要同意的关键人：项目负责人。
+    """普通审批人数 N：项目内所有启用中的非 admin 成员。
 
-    新规则：**管理员同意 或 项目负责人同意** 即可（管理员有绝对权力，不在此集合）。
+    负责人如果是普通账号也会包含在内；admin 账号不计入普通审批人数，
+    只通过独立的「管理员审核」入口参与。
     """
-    leader = _project_leader_user_id(int(project_id))
-    return {leader} if leader else set()
+    rows = (
+        db.session.query(ProjectMember.user_id)
+        .join(User, User.id == ProjectMember.user_id)
+        .filter(
+            ProjectMember.project_id == int(project_id),
+            User.is_active.is_(True),
+            User.role != Role.ADMIN.value,
+        )
+        .all()
+    )
+    return {int(row[0]) for row in rows}
 
 
 def _is_project_leader(user_id: int, project_id: int) -> bool:

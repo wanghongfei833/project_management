@@ -1,0 +1,53 @@
+{# 通用审批进度与操作按钮。调用方需传入 ApprovalView。 #}
+{% macro progress(view, compact=false) -%}
+  <span class="{% if compact %}project-cell-sub{% else %}small text-muted{% endif %}">
+    成员同意 {{ view.approved_count }}/{{ view.total_count }}
+    {%- if view.override_approved %} · {{ view.override_label }}
+    {%- elif view.all_members_approved %} · 全部成员已同意
+    {%- endif %}
+  </span>
+{%- endmacro %}
+
+{% macro buttons(view, approve_url, next_url='', cancel_url='', cancel_label='取消申请',
+                 cancel_confirm='', override_confirm='', compact=false) -%}
+  {% set btn = 'btn btn-sm py-0' if compact else 'btn btn-sm' %}
+  <div class="d-flex flex-wrap align-items-center gap-1 justify-content-end">
+    {% if view.override_approved %}
+      <span class="badge text-bg-success">{{ view.override_label }}</span>
+    {% elif view.all_members_approved %}
+      <span class="badge text-bg-success">全部成员已同意</span>
+    {% endif %}
+
+    {% if view.can_ordinary_vote %}
+      <form method="post" action="{{ approve_url }}" class="mb-0">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="approval_mode" value="ordinary">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <button class="{{ btn }} btn-outline-primary" type="submit">普通同意</button>
+      </form>
+    {% elif view.approved_by_me and not view.override_approved and not view.all_members_approved %}
+      <span class="badge text-bg-light border text-muted">我已普通同意</span>
+    {% elif not view.is_approved and not view.can_override %}
+      <span class="badge text-bg-light border text-muted">等待审核</span>
+    {% endif %}
+
+    {% if view.can_override %}
+      <form method="post" action="{{ approve_url }}" class="mb-0"
+            {% if override_confirm %}onsubmit="return confirm('{{ override_confirm }}');"{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="approval_mode" value="override">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <button class="{{ btn }} btn-success" type="submit">{{ view.override_button_label }}</button>
+      </form>
+    {% endif %}
+
+    {% if cancel_url %}
+      <form method="post" action="{{ cancel_url }}" class="mb-0"
+            {% if cancel_confirm %}onsubmit="return confirm('{{ cancel_confirm }}');"{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <button class="{{ btn }} btn-outline-secondary" type="submit">{{ cancel_label }}</button>
+      </form>
+    {% endif %}
+  </div>
+{%- endmacro %}

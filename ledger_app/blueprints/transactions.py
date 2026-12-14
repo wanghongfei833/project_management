@@ -15,6 +15,66 @@ def _sync_paid_amount_after_edit(tx: Transaction) -> None:
         tx.paid_amount_cents = int(tx.amount_cents)
 
 
+def _execute_transaction_create_request(
+    tx: Transaction, req: TransactionCreateRequest, actor_id: int
+) -> None:
+    tx.status = "active"
+    if (
+        tx.type == TransactionType.EXPENSE.value
+        and tx.payment_status == PAYMENT_PENDING
+    ):
+        tx.payment_status = PAYMENT_APPROVED
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    _log_project_activity(
+        int(tx.project_id),
+        "transaction.create_execute",
+        f"新增流水 #{tx.id} 审批通过并生效",
+        detail=f"request_id={req.id}",
+    )
+
+
+def _execute_transaction_edit_request(
+    tx: Transaction, req: TransactionEditRequest, actor_id: int
+) -> None:
+    tx.type = req.new_type
+    tx.amount_cents = int(req.new_amount_cents)
+    tx.occur_date = req.new_occur_date
+    tx.settled = bool(req.new_settled)
+    tx.fund_account = req.new_fund_account
+    tx.counterparty = req.new_counterparty
+    tx.recipient_user_id = req.new_recipient_user_id
+    tx.note = req.new_note
+    _sync_paid_amount_after_edit(tx)
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    ntyp = "收入" if req.new_type == TransactionType.INCOME.value else "支出"
+    _log_project_activity(
+        int(tx.project_id),
+        "transaction.edit_execute",
+        f"流水 #{tx.id} 修改审批通过：{ntyp} "
+        f"¥{format_cents(int(req.new_amount_cents))}，{req.new_occur_date}",
+        detail=f"request_id={req.id}",
+    )
+
+
+def _execute_transaction_delete_request(
+    tx: Transaction, req: TransactionDeleteRequest, actor_id: int
+) -> None:
+    tx.is_void = True
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    _log_project_activity(
+        int(tx.project_id),
+        "transaction.delete_execute",
+        f"流水 #{tx.id} 删除审批通过并作废",
+        detail=f"request_id={req.id}",
+    )
+
+
 
 @bp.get("/transactions")
 @login_required
@@ -43,6 +103,7 @@ def transactions_list():
 
     edit_req_by_tx = {}
     edit_ready_by_tx = {}
+    edit_view_by_tx = {}
     member_count_by_project = {}
     if txs:
         ids = [t.id for t in txs]
@@ -51,7 +112,6 @@ def transactions_list():
             TransactionEditRequest.transaction_id.in_(ids),
         ).all()
         edit_req_by_tx = {r.transaction_id: r for r in reqs}
-        edit_ready_by_tx = {tid: _transaction_edit_fully_approved(r) for tid, r in edit_req_by_tx.items()}
 
         pids = sorted({int(t.project_id) for t in txs if t.project_id})
         if pids:
@@ -60,10 +120,30 @@ def transactions_list():
                 .filter(Project.id.in_(pids))
                 .all()
             )
-            # 新审批口径只需要负责人这一票；保留旧模板变量名避免扩大改动面。
-            member_count_by_project = {
-                int(pid): (1 if leader_id else 0) for pid, leader_id in rows
+            leader_by_project = {
+                int(pid): (int(leader_id) if leader_id else None)
+                for pid, leader_id in rows
             }
+            member_count_by_project = {
+                int(pid): len(_approval_required_user_ids(int(pid)))
+                for pid in pids
+            }
+            if reqs:
+                states = build_approval_states(APPROVAL_TX_EDIT, reqs)
+                for req in reqs:
+                    view = approval_view(
+                        states[int(req.id)],
+                        viewer_id=int(current_user.id),
+                        viewer_is_admin=is_admin(),
+                        leader_user_id=leader_by_project.get(
+                            int(req.project_id)
+                        ),
+                    )
+                    edit_view_by_tx[int(req.transaction_id)] = view
+                edit_ready_by_tx = {
+                    tid: view.is_approved
+                    for tid, view in edit_view_by_tx.items()
+                }
 
     return render_template(
         "transactions_list.html",
@@ -71,6 +151,7 @@ def transactions_list():
         pagination=pagination,
         edit_req_by_tx=edit_req_by_tx,
         edit_ready_by_tx=edit_ready_by_tx,
+        edit_view_by_tx=edit_view_by_tx,
         member_count_by_project=member_count_by_project,
         projects=projects,
         current_project_id=project_id,
@@ -113,14 +194,11 @@ def transactions_new():
             return render_template("transaction_form.html", form=form, is_admin=is_admin())
         # 所有支出都必须经过：项目审批 → 财务打款 → 上传回单闭环。
         is_workflow_expense = form.type.data == TransactionType.EXPENSE.value
-        # 负责人发起也需要二次审核；只有管理员保留直接生效权限。
-        creator_is_approver = (
-            is_admin() or _is_project_leader(current_user.id, pid)
-        )
-        tx_status = "active" if is_admin() else "pending"
+        # 任何账号发起的事项都先进入待审批，不自动记发起人同意。
+        tx_status = "pending"
         if is_workflow_expense:
             tx_settled = False
-            payment_status = PAYMENT_PENDING if tx_status == "pending" else PAYMENT_APPROVED
+            payment_status = PAYMENT_PENDING
         else:
             tx_settled = bool(form.settled.data)
             payment_status = None
@@ -143,38 +221,32 @@ def transactions_new():
         db.session.flush()
         added = _save_transaction_attachments(tx)
         typ = "收入" if tx.type == TransactionType.INCOME.value else "支出"
-        if tx_status == "pending":
-            creq = TransactionCreateRequest(transaction_id=tx.id, project_id=pid, status="open", created_by_user_id=current_user.id)
-            db.session.add(creq)
-            db.session.flush()
-            if not creator_is_approver:
-                db.session.add(TransactionCreateApproval(
-                    request_id=creq.id, user_id=current_user.id
-                ))
-            _log_project_activity(pid, "transaction.create_request",
-                f"发起新增流水 #{tx.id} 审批：{typ} ¥{format_cents(int(tx.amount_cents))}，日期 {tx.occur_date}"
-                f"，{fund_account_label(tx.fund_account)}"
-                + ("（付款申请：审批通过后待财务打款）" if is_workflow_expense else "")
-                + (f"，附件 {added} 个" if added else ""), detail=f"request_id={creq.id}")
-        else:
-            _log_project_activity(pid, "transaction.create",
-                f"新增流水 #{tx.id}：{typ} ¥{format_cents(int(tx.amount_cents))}，日期 {tx.occur_date}"
-                f"，{fund_account_label(tx.fund_account)}"
-                + ("（付款申请：待财务打款）" if is_workflow_expense else "")
-                + (f"，附件 {added} 个" if added else ""))
+        creq = TransactionCreateRequest(
+            transaction_id=tx.id,
+            project_id=pid,
+            status="open",
+            created_by_user_id=current_user.id,
+        )
+        db.session.add(creq)
+        db.session.flush()
+        ensure_request_voters(APPROVAL_TX_CREATE, creq)
+        _log_project_activity(
+            pid,
+            "transaction.create_request",
+            f"发起新增流水 #{tx.id} 审批：{typ} ¥{format_cents(int(tx.amount_cents))}，"
+            f"日期 {tx.occur_date}，{fund_account_label(tx.fund_account)}"
+            + ("（付款申请：审批通过后待财务打款）" if is_workflow_expense else "")
+            + (f"，附件 {added} 个" if added else ""),
+            detail=f"request_id={creq.id}",
+        )
         db.session.commit()
-        if tx_status == "pending":
-            flash(
-                "已提交付款申请，请在待办中再次点击同意；审批通过后由财务打款。"
-                if is_workflow_expense
-                else "已提交新增流水申请，请在待办中再次点击同意后生效。",
-                "success",
-            )
-        else:
-            if is_workflow_expense:
-                flash("付款申请已生效，等待财务打款（打款后请上传回单闭环）。", "success")
-            else:
-                flash(f"流水已新增{'，已保存 ' + str(added) + ' 个凭证文件' if added else ''}", "success")
+        flash(
+            "已提交付款申请，待项目成员全部普通同意或负责人/管理员审核通过后，"
+            "进入财务打款。"
+            if is_workflow_expense
+            else "已提交新增流水申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。",
+            "success",
+        )
         return redirect(url_for("main.project_detail", project_id=pid))
     return render_template("transaction_form.html", form=form, is_admin=is_admin())
 
@@ -252,10 +324,7 @@ def transactions_edit(transaction_id: int):
         )
         db.session.add(req)
         db.session.flush()
-        if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
-            db.session.add(TransactionEditApproval(
-                request_id=req.id, user_id=current_user.id
-            ))
+        ensure_request_voters(APPROVAL_TX_EDIT, req)
         removed = _apply_transaction_attachment_deletes(
             tx, request.form.getlist("delete_attachment_ids")
         )
@@ -270,42 +339,13 @@ def transactions_edit(transaction_id: int):
             detail=f"request_id={req.id}",
         )
         db.session.flush()
-
-        # admin 发起即自动执行修改
-        if _transaction_edit_can_execute(req):
-            tx.type = req.new_type
-            tx.amount_cents = int(req.new_amount_cents)
-            tx.occur_date = req.new_occur_date
-            tx.settled = bool(req.new_settled)
-            tx.fund_account = req.new_fund_account
-            tx.counterparty = req.new_counterparty
-            tx.recipient_user_id = req.new_recipient_user_id
-            tx.note = req.new_note
-            _sync_paid_amount_after_edit(tx)
-            req.status = "executed"
-            req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            req.executed_by_user_id = current_user.id
-            _log_project_activity(
-                int(tx.project_id),
-                "transaction.edit_execute",
-                f"修改自动执行（流水 #{tx.id}）：{ntyp} ¥{format_cents(int(req.new_amount_cents))}",
-                detail=f"request_id={req.id}",
-            )
-            msg = "修改申请已提交，条件满足已自动执行生效"
-            if added:
-                msg += f"，已追加 {added} 个凭证"
-            if removed:
-                msg += f"，已移除 {removed} 个凭证"
-            db.session.commit()
-            flash(msg, "success")
-        else:
-            msg = "已提交流水修改申请，请在待办中再次点击同意后生效。"
-            if added:
-                msg += f" 已追加 {added} 个凭证。"
-            if removed:
-                msg += f" 已移除 {removed} 个凭证。"
-            db.session.commit()
-            flash(msg, "success")
+        msg = "已提交流水修改申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。"
+        if added:
+            msg += f" 已追加 {added} 个凭证。"
+        if removed:
+            msg += f" 已移除 {removed} 个凭证。"
+        db.session.commit()
+        flash(msg, "success")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
     p = db.session.get(Project, int(tx.project_id))
@@ -326,57 +366,44 @@ def transactions_edit_approve(transaction_id: int):
         flash("流水不存在", "warning")
         return redirect(url_for("main.transactions_list"))
 
-    if not is_admin() and not _is_project_leader(current_user.id, int(tx.project_id)):
-        flash("只有项目负责人或管理员可以同意修改", "danger")
-        return redirect(url_for("main.projects_list"))
-
     req = _open_transaction_edit_request(tx.id)
     if not req:
         flash("没有待审批的修改申请", "warning")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    exists = TransactionEditApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(tx.project_id))
+    result = record_approval_vote(
+        APPROVAL_TX_EDIT,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    db.session.add(TransactionEditApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(tx.project_id),
-        "transaction.edit_approve",
-        f"用户 {current_user.username} 同意流水 #{tx.id} 的修改申请",
+        (
+            "transaction.edit_override"
+            if result.mode == "override"
+            else "transaction.edit_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过流水 #{tx.id} 的修改申请"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意流水 #{tx.id} 的修改申请"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
         detail=f"request_id={req.id}",
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接生效，无需再点「执行修改」
-    if _transaction_edit_can_execute(req):
-        tx.type = req.new_type
-        tx.amount_cents = int(req.new_amount_cents)
-        tx.occur_date = req.new_occur_date
-        tx.settled = bool(req.new_settled)
-        tx.fund_account = req.new_fund_account
-        tx.counterparty = req.new_counterparty
-        tx.recipient_user_id = req.new_recipient_user_id
-        tx.note = req.new_note
-        _sync_paid_amount_after_edit(tx)
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        ntyp = "收入" if req.new_type == TransactionType.INCOME.value else "支出"
-        _log_project_activity(
-            int(tx.project_id),
-            "transaction.edit_execute",
-            f"修改自动执行（流水 #{tx.id}）：{ntyp} ¥{format_cents(int(req.new_amount_cents))}，{req.new_occur_date}",
-            detail=f"request_id={req.id}",
-        )
-        db.session.commit()
-        flash("修改申请已同意，条件满足已自动执行生效", "success")
-    else:
-        db.session.commit()
-        flash("已同意修改，等待项目负责人或管理员处理", "success")
+    if result.state.is_approved:
+        _execute_transaction_edit_request(tx, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
 
@@ -399,31 +426,12 @@ def transactions_edit_execute(transaction_id: int):
 
     if not _transaction_edit_can_execute(req):
         flash(
-            "须项目负责人或至少一名管理员同意后，才能执行修改。",
+            "修改申请尚未通过：需全部普通成员同意，或由负责人/管理员完成管理审核。",
             "warning",
         )
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    tx.type = req.new_type
-    tx.amount_cents = int(req.new_amount_cents)
-    tx.occur_date = req.new_occur_date
-    tx.settled = bool(req.new_settled)
-    tx.fund_account = req.new_fund_account
-    tx.counterparty = req.new_counterparty
-    tx.note = req.new_note
-    _sync_paid_amount_after_edit(tx)
-
-    req.status = "executed"
-    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    req.executed_by_user_id = current_user.id
-
-    ntyp = "收入" if req.new_type == TransactionType.INCOME.value else "支出"
-    _log_project_activity(
-        int(tx.project_id),
-        "transaction.edit_execute",
-        f"管理员执行流水 #{tx.id} 修改：{ntyp} ¥{format_cents(int(req.new_amount_cents))}，{req.new_occur_date}",
-        detail=f"request_id={req.id}",
-    )
+    _execute_transaction_edit_request(tx, req, current_user.id)
     db.session.commit()
     flash("流水修改已生效", "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
@@ -489,35 +497,18 @@ def transactions_delete_request(transaction_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
-        db.session.add(TransactionDeleteApproval(
-            request_id=req.id, user_id=current_user.id
-        ))
+    ensure_request_voters(APPROVAL_TX_DELETE, req)
     _log_project_activity(
         int(tx.project_id),
         "transaction.delete_request",
         f"发起流水 #{tx.id} 删除申请",
         detail=f"request_id={req.id}",
     )
-    db.session.flush()
-
-    # admin 发起即自动执行
-    if _transaction_delete_can_execute(req):
-        tx.is_void = True
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(tx.project_id),
-            "transaction.delete_execute",
-            f"删除自动执行（流水 #{tx.id}）",
-            detail=f"request_id={req.id}",
-        )
-        db.session.commit()
-        flash("删除申请已提交，条件满足已自动执行", "success")
-    else:
-        db.session.commit()
-        flash("已提交删除申请，请在待办中再次点击同意；审核通过后执行删除。", "success")
+    db.session.commit()
+    flash(
+        "已提交删除申请，待项目成员全部普通同意或负责人/管理员审核通过后删除。",
+        "success",
+    )
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
 
@@ -529,48 +520,44 @@ def transactions_delete_approve(transaction_id: int):
         flash("流水不存在", "warning")
         return redirect(url_for("main.transactions_list"))
 
-    if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
-        flash("只有项目负责人或管理员可以同意删除", "danger")
-        return redirect(url_for("main.project_detail", project_id=tx.project_id))
-
     req = _open_transaction_delete_request(tx.id)
     if not req:
         flash("没有待审批的删除申请", "warning")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    exists = TransactionDeleteApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(tx.project_id))
+    result = record_approval_vote(
+        APPROVAL_TX_DELETE,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    db.session.add(TransactionDeleteApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(tx.project_id),
-        "transaction.delete_approve",
-        f"用户 {current_user.username} 同意删除流水 #{tx.id}",
+        (
+            "transaction.delete_override"
+            if result.mode == "override"
+            else "transaction.delete_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过删除流水 #{tx.id}"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意删除流水 #{tx.id}"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
         detail=f"request_id={req.id}",
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接作废，无需再点「执行删除」
-    if _transaction_delete_can_execute(req):
-        tx.is_void = True
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(tx.project_id),
-            "transaction.delete_execute",
-            f"删除自动执行（流水 #{tx.id}）",
-            detail=f"request_id={req.id}",
-        )
-        db.session.commit()
-        flash("删除申请已同意，条件满足已自动执行", "success")
-    else:
-        db.session.commit()
-        flash("已同意删除，等待项目负责人或管理员处理", "success")
+    if result.state.is_approved:
+        _execute_transaction_delete_request(tx, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
 
@@ -592,19 +579,13 @@ def transactions_delete_execute(transaction_id: int):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
     if not _transaction_delete_can_execute(req):
-        flash("未审核通过：需项目负责人或管理员同意后，才能执行删除。", "warning")
+        flash(
+            "删除申请尚未通过：需全部普通成员同意，或由负责人/管理员完成管理审核。",
+            "warning",
+        )
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    tx.is_void = True
-    req.status = "executed"
-    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    req.executed_by_user_id = current_user.id
-    _log_project_activity(
-        int(tx.project_id),
-        "transaction.delete_execute",
-        f"执行删除流水 #{tx.id}",
-        detail=f"request_id={req.id}",
-    )
+    _execute_transaction_delete_request(tx, req, current_user.id)
     db.session.commit()
     flash("流水已删除（已作废）", "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
@@ -650,50 +631,44 @@ def transactions_create_approve(transaction_id: int):
         flash("该流水不处于待审核状态", "warning")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    if not (is_admin() or _is_project_leader(current_user.id, int(tx.project_id))):
-        flash("只有项目负责人或管理员可以同意", "danger")
-        return redirect(url_for("main.project_detail", project_id=tx.project_id))
-
     req = _open_transaction_create_request(tx.id)
     if not req:
         flash("没有待审批的新增申请", "warning")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    exists = TransactionCreateApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(tx.project_id))
+    result = record_approval_vote(
+        APPROVAL_TX_CREATE,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    db.session.add(TransactionCreateApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(tx.project_id),
-        "transaction.create_approve",
-        f"用户 {current_user.username} 同意新增流水 #{tx.id}",
+        (
+            "transaction.create_override"
+            if result.mode == "override"
+            else "transaction.create_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过新增流水 #{tx.id}"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意新增流水 #{tx.id}"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
         detail=f"request_id={req.id}",
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接生效，无需再点「执行生效」
-    if _transaction_create_can_execute(req):
-        tx.status = "active"
-        if tx.type == TransactionType.EXPENSE.value and tx.payment_status == PAYMENT_PENDING:
-            tx.payment_status = PAYMENT_APPROVED
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(tx.project_id),
-            "transaction.create_execute",
-            f"新增自动生效（流水 #{tx.id}）",
-            detail=f"request_id={req.id}",
-        )
-        db.session.commit()
-        flash("新增申请已同意，条件满足已自动执行生效", "success")
-    else:
-        db.session.commit()
-        flash("已同意新增，等待项目负责人或管理员处理", "success")
+    if result.state.is_approved:
+        _execute_transaction_create_request(tx, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
 
@@ -718,21 +693,13 @@ def transactions_create_execute(transaction_id: int):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
     if not _transaction_create_can_execute(req):
-        flash("未审核通过：需项目负责人或管理员同意后，才能执行生效。", "warning")
+        flash(
+            "新增申请尚未通过：需全部普通成员同意，或由负责人/管理员完成管理审核。",
+            "warning",
+        )
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    tx.status = "active"
-    if tx.type == TransactionType.EXPENSE.value and tx.payment_status == PAYMENT_PENDING:
-        tx.payment_status = PAYMENT_APPROVED
-    req.status = "executed"
-    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    req.executed_by_user_id = current_user.id
-    _log_project_activity(
-        int(tx.project_id),
-        "transaction.create_execute",
-        f"执行新增流水 #{tx.id} 生效",
-        detail=f"request_id={req.id}",
-    )
+    _execute_transaction_create_request(tx, req, current_user.id)
     db.session.commit()
     flash("新增流水已生效", "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))

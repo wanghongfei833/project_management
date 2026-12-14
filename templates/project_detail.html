@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_approval_actions.html" as approval_ui %}
 {% block title %}{{ project.name }} - 项目账本{% endblock %}
 {% block content %}
 {% set member_ids = members|map(attribute='id')|list %}
@@ -688,22 +689,16 @@
         {% set revive_req = end_revive_req %}
         <div class="project-actions">
           {% if revive_req and revive_req.status == 'open' %}
-            {% set revive_approved_ids = revive_req.approvals|map(attribute='user_id')|list %}
-            <span class="project-badge amber">流程 {{ 2 if end_revive_ready else 1 }}/2</span>
-            {% if current_user.id not in revive_approved_ids and (current_user.id == project.leader_user_id or is_admin) %}
-              <form method="post" action="{{ url_for('main.project_revive_approve', project_id=project.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-sm btn-success" type="submit">同意复活</button>
-              </form>
-            {% elif current_user.id in revive_approved_ids and current_user.id != project.leader_user_id and not is_admin %}
-              <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-            {% endif %}
-            {% if is_admin or revive_req.created_by_user_id == current_user.id %}
-              <form method="post" action="{{ url_for('main.project_revive_cancel', project_id=project.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-sm btn-outline-secondary" type="submit">取消申请</button>
-              </form>
-            {% endif %}
+            <div class="d-flex flex-column align-items-end gap-1">
+              {{ approval_ui.progress(end_revive_view) }}
+              {{ approval_ui.buttons(
+                end_revive_view,
+                url_for('main.project_revive_approve', project_id=project.id),
+                cancel_url=(url_for('main.project_revive_cancel', project_id=project.id)
+                            if is_admin or revive_req.created_by_user_id == current_user.id else ''),
+                cancel_confirm='确认取消复活申请？'
+              ) }}
+            </div>
           {% else %}
             <form method="post" action="{{ url_for('main.project_revive_request', project_id=project.id) }}" onsubmit="return confirm('确认发起复活项目申请？复活后项目恢复为进行中。');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -719,30 +714,16 @@
     <div class="project-attention mt-3">
       <div>
         <div class="fw-semibold"><i class="bi bi-hourglass-split me-1"></i>项目完工审批中</div>
-        <div class="small text-muted mt-1">流程 {{ 2 if end_ready else 1 }}/2</div>
+        <div class="mt-1">{{ approval_ui.progress(end_view) }}</div>
       </div>
-      <div class="project-actions">
-        {% if current_user.id in end_approved_ids %}
-          {% if current_user.id == project.leader_user_id or is_admin %}
-            <span class="project-badge gray">你已同意</span>
-          {% else %}
-            <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-          {% endif %}
-        {% elif current_user.id == project.leader_user_id or is_admin %}
-          <form method="post" action="{{ url_for('main.project_end_approve', project_id=project.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-primary" type="submit">同意完工</button>
-          </form>
-        {% else %}
-          <span class="project-badge amber">等待负责人审核</span>
-        {% endif %}
-        {% if is_admin or end_req.created_by_user_id == current_user.id %}
-          <form method="post" action="{{ url_for('main.project_end_cancel', project_id=project.id) }}" onsubmit="return confirm('确认取消完工申请？');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-secondary" type="submit">取消申请</button>
-          </form>
-        {% endif %}
-      </div>
+      {{ approval_ui.buttons(
+        end_view,
+        url_for('main.project_end_approve', project_id=project.id),
+        cancel_url=(url_for('main.project_end_cancel', project_id=project.id)
+                    if is_admin or end_req.created_by_user_id == current_user.id else ''),
+        cancel_confirm='确认取消完工申请？',
+        override_confirm='确认直接审核通过项目完工并进入财务清算？'
+      ) }}
     </div>
   {% endif %}
 
@@ -750,36 +731,16 @@
     <div class="project-attention danger mt-3">
       <div>
         <div class="fw-semibold text-danger"><i class="bi bi-trash3 me-1"></i>删除项目审批中</div>
-        <div class="small text-muted mt-1">流程 {{ 2 if delete_ready else 1 }}/2</div>
+        <div class="mt-1">{{ approval_ui.progress(delete_view) }}</div>
       </div>
-      <div class="project-actions">
-        {% if current_user.id in approved_user_ids %}
-          {% if current_user.id == project.leader_user_id or is_admin %}
-            <span class="project-badge gray">你已同意</span>
-          {% else %}
-            <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-          {% endif %}
-        {% elif current_user.id == project.leader_user_id or is_admin %}
-          <form method="post" action="{{ url_for('main.projects_delete_approve', project_id=project.id) }}" onsubmit="return confirm('确认同意删除？');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-danger" type="submit">同意删除</button>
-          </form>
-        {% else %}
-          <span class="project-badge amber">等待负责人审核</span>
-        {% endif %}
-        {% if is_admin and delete_can_execute %}
-          <form method="post" action="{{ url_for('main.projects_delete_execute', project_id=project.id) }}" onsubmit="return confirm('确认执行删除？');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-danger" type="submit">执行删除</button>
-          </form>
-        {% endif %}
-        {% if is_admin %}
-          <form method="post" action="{{ url_for('main.projects_delete_cancel', project_id=project.id) }}" onsubmit="return confirm('确认取消删除申请？');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-secondary" type="submit">取消申请</button>
-          </form>
-        {% endif %}
-      </div>
+      {{ approval_ui.buttons(
+        delete_view,
+        url_for('main.projects_delete_approve', project_id=project.id),
+        cancel_url=(url_for('main.projects_delete_cancel', project_id=project.id)
+                    if is_admin or delete_req.created_by_user_id == current_user.id else ''),
+        cancel_confirm='确认取消删除申请？',
+        override_confirm='确认直接审核通过删除项目？该操作不可恢复。'
+      ) }}
     </div>
   {% endif %}
 
@@ -1036,37 +997,19 @@
                   </td>
                   <td class="text-end">
                     {% if creq %}
-                      {% set create_ready = create_ready_by_tx.get(t.id, false) %}
-                      <div class="small text-muted mb-1">流程 {{ 2 if create_ready else 1 }}/2</div>
-                      {% set approved_ids = creq.approvals|map(attribute='user_id')|list %}
-                      <div class="project-actions justify-content-end">
-                        {% if current_user.id in approved_ids %}
-                          {% if current_user.id == project.leader_user_id or is_admin %}
-                            <span class="project-badge gray">你已同意</span>
-                          {% else %}
-                            <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-                          {% endif %}
-                        {% elif current_user.id == project.leader_user_id or is_admin %}
-                          <form method="post" action="{{ url_for('main.transactions_create_approve', transaction_id=t.id) }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-primary" type="submit">同意</button>
-                          </form>
-                        {% else %}
-                          <span class="project-badge amber">等待负责人审核</span>
-                        {% endif %}
-                        {% if (is_admin or current_user.id == project.leader_user_id) and create_can_execute_by_tx.get(t.id) %}
-                          <form method="post" action="{{ url_for('main.transactions_create_execute', transaction_id=t.id) }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-success" type="submit">执行生效</button>
-                          </form>
-                        {% endif %}
-                        {% if is_admin or creq.created_by_user_id == current_user.id %}
-                          <form method="post" action="{{ url_for('main.transactions_create_cancel', transaction_id=t.id) }}" onsubmit="return confirm('确认取消该新增申请？');">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-secondary" type="submit">取消</button>
-                          </form>
-                        {% endif %}
-                      </div>
+                      {% set create_view = create_view_by_tx.get(t.id) %}
+                      {% if create_view %}
+                        <div class="mb-1">{{ approval_ui.progress(create_view, true) }}</div>
+                        {{ approval_ui.buttons(
+                          create_view,
+                          url_for('main.transactions_create_approve', transaction_id=t.id),
+                          cancel_url=(url_for('main.transactions_create_cancel', transaction_id=t.id)
+                                      if is_admin or creq.created_by_user_id == current_user.id else ''),
+                          cancel_label='取消',
+                          cancel_confirm='确认取消该新增申请？',
+                          compact=true
+                        ) }}
+                      {% endif %}
                     {% else %}
                       <span class="text-muted small">无审批记录</span>
                     {% endif %}
@@ -1171,60 +1114,37 @@
                   {% if ereq %}
                     <div class="small">
                       <span class="project-badge amber">修改待审批</span>
-                      {% set edit_ready = edit_ready_by_tx.get(t.id, false) %}
-                      <div class="project-cell-sub">流程 {{ 2 if edit_ready else 1 }}/2</div>
-                      {% set approved_ids = ereq.approvals|map(attribute='user_id')|list %}
-                      <div class="project-actions mt-1">
-                        {% if current_user.id in approved_ids %}
-                          {% if current_user.id == project.leader_user_id or is_admin %}
-                            <span class="project-badge gray">你已同意</span>
-                          {% else %}
-                            <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-                          {% endif %}
-                        {% elif current_user.id == project.leader_user_id or is_admin %}
-                          <form method="post" action="{{ url_for('main.transactions_edit_approve', transaction_id=t.id) }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-primary py-0" type="submit">同意</button>
-                          </form>
-                        {% else %}
-                          <span class="project-badge amber">等待负责人审核</span>
-                        {% endif %}
-                        {% if is_admin or ereq.created_by_user_id == current_user.id %}
-                          <form method="post" action="{{ url_for('main.transactions_edit_cancel', transaction_id=t.id) }}" onsubmit="return confirm('确认取消该修改申请？');">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-secondary py-0" type="submit">取消</button>
-                          </form>
-                        {% endif %}
-                      </div>
+                      {% set edit_view = edit_view_by_tx.get(t.id) %}
+                      {% if edit_view %}
+                        <div class="mt-1">{{ approval_ui.progress(edit_view, true) }}</div>
+                        {{ approval_ui.buttons(
+                          edit_view,
+                          url_for('main.transactions_edit_approve', transaction_id=t.id),
+                          cancel_url=(url_for('main.transactions_edit_cancel', transaction_id=t.id)
+                                      if is_admin or ereq.created_by_user_id == current_user.id else ''),
+                          cancel_label='取消',
+                          cancel_confirm='确认取消该修改申请？',
+                          compact=true
+                        ) }}
+                      {% endif %}
                     </div>
                   {% elif dreq %}
                     <div class="small">
                       <span class="project-badge red">删除待审批</span>
-                      {% set delete_ready = delete_ready_by_tx.get(t.id, false) %}
-                      <div class="project-cell-sub">流程 {{ 2 if delete_ready else 1 }}/2</div>
-                      {% set approved_ids = dreq.approvals|map(attribute='user_id')|list %}
-                      <div class="project-actions mt-1">
-                        {% if current_user.id in approved_ids %}
-                          {% if current_user.id == project.leader_user_id or is_admin %}
-                            <span class="project-badge gray">你已同意</span>
-                          {% else %}
-                            <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-                          {% endif %}
-                        {% elif current_user.id == project.leader_user_id or is_admin %}
-                          <form method="post" action="{{ url_for('main.transactions_delete_approve', transaction_id=t.id) }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-danger py-0" type="submit">同意删除</button>
-                          </form>
-                        {% else %}
-                          <span class="project-badge amber">等待负责人审核</span>
-                        {% endif %}
-                        {% if is_admin or dreq.created_by_user_id == current_user.id %}
-                          <form method="post" action="{{ url_for('main.transactions_delete_cancel', transaction_id=t.id) }}" onsubmit="return confirm('确认取消该删除申请？');">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button class="btn btn-sm btn-outline-secondary py-0" type="submit">取消</button>
-                          </form>
-                        {% endif %}
-                      </div>
+                      {% set delete_view = delete_view_by_tx.get(t.id) %}
+                      {% if delete_view %}
+                        <div class="mt-1">{{ approval_ui.progress(delete_view, true) }}</div>
+                        {{ approval_ui.buttons(
+                          delete_view,
+                          url_for('main.transactions_delete_approve', transaction_id=t.id),
+                          cancel_url=(url_for('main.transactions_delete_cancel', transaction_id=t.id)
+                                      if is_admin or dreq.created_by_user_id == current_user.id else ''),
+                          cancel_label='取消',
+                          cancel_confirm='确认取消该删除申请？',
+                          override_confirm='确认直接审核通过删除该流水？',
+                          compact=true
+                        ) }}
+                      {% endif %}
                     </div>
                   {% elif t.attachments %}
                     {% set att_items = [] %}
@@ -1485,28 +1405,18 @@
                           </td>
                           <td class="text-end">
                             {% if a.status == 'pending' %}
-                              {% set approved_ids = a.approvals|map(attribute='user_id')|list %}
-                              {% set adjustment_ready = adjustment_ready_by_id.get(a.id, false) %}
-                              <div class="project-cell-sub mb-1">流程 {{ 2 if adjustment_ready else 1 }}/2</div>
-                              {% if current_user.id in approved_ids %}
-                                {% if current_user.id == project.leader_user_id or is_admin %}
-                                  <span class="project-badge gray">你已同意</span>
-                                {% else %}
-                                  <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-                                {% endif %}
-                              {% elif current_user.id == project.leader_user_id or is_admin %}
-                                <form method="post" action="{{ url_for('main.project_adjust_approve', project_id=project.id, adjustment_id=a.id) }}">
-                                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                  <button class="btn btn-sm btn-outline-primary py-0" type="submit">同意追加</button>
-                                </form>
-                              {% else %}
-                                <span class="project-badge amber">等待负责人审核</span>
-                              {% endif %}
-                              {% if is_admin or a.created_by_user_id == current_user.id %}
-                                <form method="post" action="{{ url_for('main.project_adjust_cancel', project_id=project.id, adjustment_id=a.id) }}" class="mt-1" onsubmit="return confirm('确认取消该追加申请？');">
-                                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                  <button class="btn btn-sm btn-outline-secondary py-0" type="submit">取消</button>
-                                </form>
+                              {% set adjustment_view = adjustment_view_by_id.get(a.id) %}
+                              {% if adjustment_view %}
+                                <div class="mb-1">{{ approval_ui.progress(adjustment_view, true) }}</div>
+                                {{ approval_ui.buttons(
+                                  adjustment_view,
+                                  url_for('main.project_adjust_approve', project_id=project.id, adjustment_id=a.id),
+                                  cancel_url=(url_for('main.project_adjust_cancel', project_id=project.id, adjustment_id=a.id)
+                                              if is_admin or a.created_by_user_id == current_user.id else ''),
+                                  cancel_label='取消',
+                                  cancel_confirm='确认取消该追加申请？',
+                                  compact=true
+                                ) }}
                               {% endif %}
                             {% endif %}
                           </td>
@@ -1542,36 +1452,15 @@
           </div>
           <div class="modal-body">
             <div class="alert alert-warning py-2">审批中：<strong>{{ end_change_req.old_end_date }}</strong> → <strong>{{ end_change_req.new_end_date }}</strong></div>
-            <div class="small text-muted mb-2">流程 {{ 2 if end_change_ready else 1 }}/2</div>
-            {% set ec_ap = end_change_req.approvals|map(attribute='user_id')|list %}
-            <div class="project-actions">
-              {% if current_user.id in ec_ap %}
-                {% if current_user.id == project.leader_user_id or is_admin %}
-                  <span class="project-badge gray">你已同意</span>
-                {% else %}
-                  <span class="project-badge amber">发起人已确认，等待负责人审核</span>
-                {% endif %}
-              {% elif current_user.id == project.leader_user_id or is_admin %}
-                <form method="post" action="{{ url_for('main.project_end_date_change_approve', project_id=project.id) }}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-sm btn-outline-primary" type="submit">同意</button>
-                </form>
-              {% else %}
-                <span class="project-badge amber">等待负责人审核</span>
-              {% endif %}
-              {% if end_can_execute and (is_admin or current_user.id == project.leader_user_id) %}
-                <form method="post" action="{{ url_for('main.project_end_date_change_execute', project_id=project.id) }}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-sm btn-success" type="submit">执行</button>
-                </form>
-              {% endif %}
-              {% if is_admin or end_change_req.created_by_user_id == current_user.id %}
-                <form method="post" action="{{ url_for('main.project_end_date_change_cancel', project_id=project.id) }}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-sm btn-outline-secondary" type="submit">取消</button>
-                </form>
-              {% endif %}
-            </div>
+            <div class="mb-2">{{ approval_ui.progress(end_change_view) }}</div>
+            {{ approval_ui.buttons(
+              end_change_view,
+              url_for('main.project_end_date_change_approve', project_id=project.id),
+              cancel_url=(url_for('main.project_end_date_change_cancel', project_id=project.id)
+                          if is_admin or end_change_req.created_by_user_id == current_user.id else ''),
+              cancel_label='取消',
+              cancel_confirm='确认取消结束日期变更申请？'
+            ) }}
           </div>
         {% else %}
           <form method="post" action="{{ url_for('main.project_end_date_change', project_id=project.id) }}">

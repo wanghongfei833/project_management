@@ -111,7 +111,7 @@ def build_alert_plans(
         items = pending_items_for_user(
             int(user.id), is_admin_user=(user.role == Role.ADMIN.value)
         )
-        todo = [i for i in items if not i.approved_by_me]
+        todo = [i for i in items if i.has_action]
         # 付款闭环待办（待打款/待补回单/待确认到账）也算「未做事项」
         try:
             finance_access = can_finance_user(user)

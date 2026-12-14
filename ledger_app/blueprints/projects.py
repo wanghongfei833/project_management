@@ -344,7 +344,7 @@ def projects_edit(project_id: int):
 @bp.post("/projects/<int:project_id>/delete")
 @login_required
 def projects_delete(project_id: int):
-    flash("删除流程已升级：请在项目页发起删除申请，由项目负责人或管理员同意后执行删除。", "info")
+    flash("删除流程已升级：请在项目页发起删除申请，由全体普通成员同意或负责人/管理员管理审核后执行删除。", "info")
     return redirect(url_for("main.project_detail", project_id=project_id))
 
 
@@ -568,7 +568,6 @@ def project_detail(project_id: int):
         .limit(50)
         .all()
     )
-    approval_required_ids = _approval_required_user_ids(int(p.id))
     open_edit_reqs = (
         TransactionEditRequest.query.filter_by(status="open")
         .join(Transaction, Transaction.id == TransactionEditRequest.transaction_id)
@@ -577,9 +576,24 @@ def project_detail(project_id: int):
         .all()
     )
     edit_req_by_tx = {r.transaction_id: r for r in open_edit_reqs}
-    edit_ready_by_tx = {tid: _transaction_edit_fully_approved(r) for tid, r in edit_req_by_tx.items()}
+    edit_states = build_approval_states(
+        APPROVAL_TX_EDIT, open_edit_reqs
+    )
+    edit_view_by_tx = {
+        int(tid): approval_view(
+            edit_states[int(req.id)],
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
+        for tid, req in edit_req_by_tx.items()
+    }
+    edit_ready_by_tx = {
+        tid: view.all_members_approved
+        for tid, view in edit_view_by_tx.items()
+    }
     edit_can_execute_by_tx = {
-        tid: _transaction_edit_can_execute(r) for tid, r in edit_req_by_tx.items()
+        tid: view.is_approved for tid, view in edit_view_by_tx.items()
     }
 
     open_delete_reqs = (
@@ -590,16 +604,30 @@ def project_detail(project_id: int):
         .all()
     )
     delete_req_by_tx = {r.transaction_id: r for r in open_delete_reqs}
+    delete_states = build_approval_states(
+        APPROVAL_TX_DELETE, open_delete_reqs
+    )
+    delete_view_by_tx = {
+        int(tid): approval_view(
+            delete_states[int(req.id)],
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
+        for tid, req in delete_req_by_tx.items()
+    }
     delete_ready_by_tx = {
-        tid: _transaction_delete_fully_approved(r) for tid, r in delete_req_by_tx.items()
+        tid: view.all_members_approved
+        for tid, view in delete_view_by_tx.items()
     }
     delete_can_execute_by_tx = {
-        tid: _transaction_delete_can_execute(r) for tid, r in delete_req_by_tx.items()
+        tid: view.is_approved for tid, view in delete_view_by_tx.items()
     }
 
     pending_create_req_by_tx: dict[int, TransactionCreateRequest] = {}
     create_ready_by_tx: dict[int, bool] = {}
     create_can_execute_by_tx: dict[int, bool] = {}
+    create_view_by_tx = {}
     if pending_txs:
         pending_ids = [int(t.id) for t in pending_txs]
         open_creqs = (
@@ -611,13 +639,25 @@ def project_detail(project_id: int):
             .all()
         )
         pending_create_req_by_tx = {int(r.transaction_id): r for r in open_creqs}
+        create_states = build_approval_states(
+            APPROVAL_TX_CREATE, open_creqs
+        )
+        create_view_by_tx = {
+            int(tid): approval_view(
+                create_states[int(req.id)],
+                viewer_id=int(current_user.id),
+                viewer_is_admin=is_admin(),
+                leader_user_id=p.leader_user_id,
+            )
+            for tid, req in pending_create_req_by_tx.items()
+        }
         create_ready_by_tx = {
-            tid: _transaction_create_fully_approved(r)
-            for tid, r in pending_create_req_by_tx.items()
+            tid: view.all_members_approved
+            for tid, view in create_view_by_tx.items()
         }
         create_can_execute_by_tx = {
-            tid: _transaction_create_can_execute(r)
-            for tid, r in pending_create_req_by_tx.items()
+            tid: view.is_approved
+            for tid, view in create_view_by_tx.items()
         }
     adjustments = (
         ProjectExpectedIncomeAdjustment.query.options(joinedload(ProjectExpectedIncomeAdjustment.approvals))
@@ -625,12 +665,24 @@ def project_detail(project_id: int):
         .order_by(ProjectExpectedIncomeAdjustment.created_at.desc())
         .all()
     )
-    adjustment_ready_by_id = {
-        int(adj.id): bool(approval_required_ids)
-        and approval_required_ids.issubset(
-            {approval.user_id for approval in adj.approvals}
+    adjustment_states = build_approval_states(
+        APPROVAL_PROJECT_ADJUST,
+        [adj for adj in adjustments if adj.status == "pending"],
+    )
+    adjustment_view_by_id = {
+        int(adj.id): approval_view(
+            adjustment_states[int(adj.id)],
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
         )
         for adj in adjustments
+        if adj.status == "pending"
+    }
+    adjustment_ready_by_id = {
+        int(adj.id): adjustment_view_by_id[int(adj.id)].all_members_approved
+        for adj in adjustments
+        if adj.status == "pending"
     }
     members = (
         db.session.query(User)
@@ -673,14 +725,19 @@ def project_detail(project_id: int):
         .order_by(ProjectDeleteRequest.id.desc())
         .first()
     )
-    approved_user_ids = set()
-    if delete_req:
-        approved_user_ids = {a.user_id for a in delete_req.approvals}
-    delete_ready = (
-        bool(delete_req)
-        and bool(approval_required_ids)
-        and approval_required_ids.issubset(approved_user_ids)
+    delete_view = (
+        approval_view_for_request(
+            APPROVAL_PROJECT_DELETE,
+            delete_req,
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
+        if delete_req
+        else None
     )
+    approved_user_ids = set(delete_view.approved_ids) if delete_view else set()
+    delete_ready = bool(delete_view and delete_view.all_members_approved)
 
     received_cents = int(
         db.session.query(db.func.coalesce(db.func.sum(Transaction.amount_cents), 0))
@@ -798,18 +855,27 @@ def project_detail(project_id: int):
     overdue_days = max(0, (today - end_d).days)
 
     end_change_req = _open_project_end_date_change_request(p.id)
-    end_change_approved_ids = set()
-    if end_change_req:
-        end_change_approved_ids = {a.user_id for a in end_change_req.approvals}
-    end_change_ready = (
-        _project_end_date_change_fully_approved(end_change_req) if end_change_req else False
+    end_change_view = (
+        approval_view_for_request(
+            APPROVAL_PROJECT_END_DATE,
+            end_change_req,
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
+        if end_change_req
+        else None
     )
-    end_change_can_execute = _project_end_date_change_can_execute(end_change_req)
-    delete_can_execute = bool(delete_req) and (
-        is_admin()
-        or delete_ready
-        or _approval_user_ids_include_any_admin(approved_user_ids)
+    end_change_approved_ids = (
+        set(end_change_view.approved_ids) if end_change_view else set()
     )
+    end_change_ready = bool(
+        end_change_view and end_change_view.all_members_approved
+    )
+    end_change_can_execute = bool(
+        end_change_view and end_change_view.is_approved
+    )
+    delete_can_execute = bool(delete_view and delete_view.is_approved)
 
     end_change_form = ProjectEndDateChangeForm()
     if end_change_req and request.method == "GET":
@@ -817,13 +883,20 @@ def project_detail(project_id: int):
 
     # 终止项目申请
     end_req = _open_project_end_request(p.id)
-    end_approved_ids = set()
-    if end_req:
-        end_approved_ids = {a.user_id for a in end_req.approvals}
-    end_ready = _project_end_fully_approved(end_req) if end_req else False
-    end_can_execute = _project_end_can_execute(end_req)
-
-    end_revive_req = _open_project_revive_request(p.id)
+    end_view = (
+        approval_view_for_request(
+            APPROVAL_PROJECT_END,
+            end_req,
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
+        if end_req
+        else None
+    )
+    end_approved_ids = set(end_view.approved_ids) if end_view else set()
+    end_ready = bool(end_view and end_view.all_members_approved)
+    end_can_execute = bool(end_view and end_view.is_approved)
 
     # 复活项目申请
     end_revive_req = (
@@ -831,10 +904,19 @@ def project_detail(project_id: int):
         .order_by(ProjectReviveRequest.id.desc())
         .first()
     )
-    end_revive_ready = (
-        _project_revive_fully_approved(end_revive_req)
+    end_revive_view = (
+        approval_view_for_request(
+            APPROVAL_PROJECT_REVIVE,
+            end_revive_req,
+            viewer_id=int(current_user.id),
+            viewer_is_admin=is_admin(),
+            leader_user_id=p.leader_user_id,
+        )
         if end_revive_req
-        else False
+        else None
+    )
+    end_revive_ready = bool(
+        end_revive_view and end_revive_view.all_members_approved
     )
 
     project_updates = (
@@ -894,13 +976,16 @@ def project_detail(project_id: int):
         end_change_approved_ids=end_change_approved_ids,
         end_change_ready=end_change_ready,
         end_change_can_execute=end_change_can_execute,
+        end_change_view=end_change_view,
         end_change_form=end_change_form,
         end_req=end_req,
         end_approved_ids=end_approved_ids,
         end_ready=end_ready,
         end_can_execute=end_can_execute,
+        end_view=end_view,
         end_revive_req=end_revive_req,
         end_revive_ready=end_revive_ready,
+        end_revive_view=end_revive_view,
         project_updates=project_updates,
         update_form=update_form,
         log_rule_rows=[
@@ -915,22 +1000,29 @@ def project_detail(project_id: int):
         create_req_by_tx=pending_create_req_by_tx,
         create_ready_by_tx=create_ready_by_tx,
         create_can_execute_by_tx=create_can_execute_by_tx,
+        create_view_by_tx=create_view_by_tx,
         edit_req_by_tx=edit_req_by_tx,
         edit_ready_by_tx=edit_ready_by_tx,
         edit_can_execute_by_tx=edit_can_execute_by_tx,
+        edit_view_by_tx=edit_view_by_tx,
         delete_req_by_tx=delete_req_by_tx,
         delete_ready_by_tx=delete_ready_by_tx,
         delete_can_execute_by_tx=delete_can_execute_by_tx,
+        delete_view_by_tx=delete_view_by_tx,
         user_name_map=user_name_map,
         adjustments=adjustments,
         adjustment_ready_by_id=adjustment_ready_by_id,
+        adjustment_view_by_id=adjustment_view_by_id,
         members=members,
         display_members=display_members,
         delete_req=delete_req,
         approved_user_ids=approved_user_ids,
-        approval_required_count=len(approval_required_ids),
+        approval_required_count=(
+            delete_view.total_count if delete_view else 0
+        ),
         delete_ready=delete_ready,
         delete_can_execute=delete_can_execute,
+        delete_view=delete_view,
         received_cents=int(received_cents),
         paid_cents=int(paid_cents),
         expected_total_cents=int(expected_total_cents),

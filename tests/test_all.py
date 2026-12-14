@@ -23,13 +23,24 @@ os.environ["UPLOAD_FOLDER"] = str(PROJECT_ROOT / "tests" / "uploads")
 from run import create_app
 from ledger_app.extensions import db as _db
 from ledger_app.models import (
+    APPROVAL_PROJECT_ADJUST,
+    APPROVAL_PROJECT_DELETE,
+    APPROVAL_PROJECT_END,
+    APPROVAL_PROJECT_END_DATE,
+    APPROVAL_PROJECT_REVIVE,
+    APPROVAL_TX_CREATE,
+    APPROVAL_TX_DELETE,
+    APPROVAL_TX_EDIT,
+    ApprovalRequestOverride,
+    ApprovalRequestVoter,
     User, Project, ProjectMember, Transaction, TransactionType,
     TransactionEditRequest, TransactionEditApproval,
     TransactionDeleteRequest, TransactionDeleteApproval,
     TransactionCreateRequest, TransactionCreateApproval,
     ProjectExpectedIncomeAdjustment, ProjectDividendDistribution,
     ProjectEndRequest, ProjectEndApproval, ProjectReviveRequest, ProjectReviveApproval,
-    ProjectDeleteRequest, ProjectDeleteApproval, ProjectActivityLog, Attachment,
+    ProjectDeleteRequest, ProjectDeleteApproval,
+    ProjectEndDateChangeRequest, ProjectActivityLog, Attachment,
     ProjectLogRule, ProjectUpdate,
     FundAccount, FundTransfer, ProjectFundPool,
     ProjectLink,
@@ -227,7 +238,7 @@ class TestAdminGuide:
         html = rv.get_data(as_text=True)
         assert 'id="project-links"' in html
         assert 'id="finance-rules"' in html
-        assert "管理员同意 或 项目负责人同意" in html
+        assert "普通成员 N/N 全部同意" in html
 
     def test_non_admin_cannot_open_guide(self, client):
         login(client, "wang")
@@ -615,9 +626,9 @@ class TestTransactions:
 
 
 class TestApproval:
-    def test_admin_auto_approve(self, client):
-        login(client, "admin", "admin123!")
+    def test_admin_request_requires_admin_override(self, client):
         seed = get_seed()
+        login(client, "admin", "admin123!")
         client.post("/transactions/new", data={
             "project_id": seed["projects"]["B"], "type": "income",
             "amount_yuan": "5000", "occur_date": date.today().isoformat(),
@@ -625,8 +636,22 @@ class TestApproval:
         })
         tx = Transaction.query.filter_by(project_id=seed["projects"]["B"]).order_by(Transaction.id.desc()).first()
         assert tx is not None
-        rv = client.post(f"/transactions/{tx.id}/delete-request", follow_redirects=True)
-        assert rv.status_code in (200, 302)
+        assert tx.status == "pending"
+        req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
+        assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 0
+
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        assert ApprovalRequestOverride.query.filter_by(
+            request_type=APPROVAL_TX_CREATE,
+            request_id=req.id,
+            user_id=seed["users"]["admin"],
+        ).count() == 1
 
     def test_sub_project_approval_independent(self, client):
         login(client, "hu")
@@ -653,12 +678,18 @@ class TestEndRevive:
     def test_approve_end_and_readonly(self, client):
         login(client, "admin", "admin123!")
         seed = get_seed()
-        rv = client.post(f"/projects/{seed['projects']['A1']}/end-approve", follow_redirects=True)
+        rv = client.post(
+            f"/projects/{seed['projects']['A1']}/end-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        assert rv.status_code == 200
+        project = _db.session.get(Project, seed["projects"]["A1"])
+        assert project.status == "completed"
 
     def test_revive_project(self, client):
         seed = get_seed()
-        # A1 的成员发起复活申请，另一位成员同意后自动执行
-        # （admin 不是 A1 成员，发起/审批都要求项目成员身份）
+        # A1 的普通审批人为胡文泰、wai1；发起人也要普通同意一次，全员同意后才恢复。
         login(client, "hu")
         client.post(f"/projects/{seed['projects']['A1']}/revive-request")
         req = ProjectReviveRequest.query.filter_by(
@@ -666,9 +697,22 @@ class TestEndRevive:
         ).one()
         assert ProjectReviveApproval.query.filter_by(request_id=req.id).count() == 0
         client.post(
-            f"/projects/{seed['projects']['A1']}/revive-approve", follow_redirects=True
+            f"/projects/{seed['projects']['A1']}/revive-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
         )
         p = _db.session.get(Project, seed["projects"]["A1"])
+        assert p.status == "completed"
+        assert ProjectReviveApproval.query.filter_by(request_id=req.id).count() == 1
+
+        client.post("/logout")
+        login(client, "wai1")
+        client.post(
+            f"/projects/{seed['projects']['A1']}/revive-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
         assert p.status == "open"
 
 
@@ -1146,10 +1190,12 @@ class TestPendingApprovals:
         )
         assert tx is not None
 
-        # 发起人自己不算待办（发起时自动记了一条同意），但能在「等待负责人处理」里看到
+        # 发起后 0/2：发起人自己也不是自动同意，必须点击一次普通同意。
         html = client.get("/approvals").data.decode("utf-8")
         assert "ProjTodo" in html
-        assert "等待负责人审核" in html
+        assert "成员同意 0/2" in html
+        assert f"/transactions/{tx.id}/create-approve" in html
+        assert "普通同意" in html
 
         # B（wang，负责人）登录：登录后第一次打开页面弹窗，第二次不再弹
         rv = self._switch_user(client, "wang")
@@ -1157,6 +1203,8 @@ class TestPendingApprovals:
         assert "pendingApprovalModal" in first_html
         assert "ProjTodo" in first_html
         assert f"/transactions/{tx.id}/create-approve" in first_html
+        assert "普通同意" in first_html
+        assert "负责人审核通过" in first_html
 
         second_html = client.get("/").data.decode("utf-8")
         assert "pendingApprovalModal" not in second_html
@@ -1168,11 +1216,11 @@ class TestPendingApprovals:
         html = client.get("/approvals").data.decode("utf-8")
         assert "ProjTodo" not in html
 
-        # B（负责人）在待办页一键同意 → 回到待办页，且申请自动生效
+        # B（负责人）使用管理审核 → 回到待办页，且申请立即生效
         self._switch_user(client, "wang")
         rv = client.post(
             f"/transactions/{tx.id}/create-approve",
-            data={"next": "/approvals"},
+            data={"approval_mode": "override", "next": "/approvals"},
             follow_redirects=False,
         )
         assert rv.status_code in (301, 302, 303)
@@ -1193,15 +1241,15 @@ class TestPendingApprovals:
         _db.session.refresh(p)
         assert p.status == "open"
 
-        # B（wang，负责人）登录即可看到「项目终止」待办
+        # B（wang，负责人）登录即可看到「项目完工」待办
         html = self._switch_user(client, "wang").data.decode("utf-8")
-        assert "项目终止" in html
+        assert "项目完工" in html
         assert "ProjTodoEnd" in html
 
-        # 负责人同意后自动执行终止
+        # 负责人使用管理审核后立即执行完工
         client.post(
             f"/projects/{p.id}/end-approve",
-            data={"next": "/approvals"},
+            data={"approval_mode": "override", "next": "/approvals"},
             follow_redirects=True,
         )
         _db.session.refresh(p)
@@ -2716,6 +2764,7 @@ class TestFundPool:
         login(client, "wang")
         client.post(
             f"/transactions/{tx.id}/edit-approve",
+            data={"approval_mode": "override"},
             follow_redirects=True,
         )
         _db.session.refresh(tx)
@@ -2780,7 +2829,7 @@ class TestPaymentWorkflow:
         }, follow_redirects=True)
 
     def test_approval_is_leader_or_admin(self, client):
-        """普通成员不能审批；项目负责人或管理员任一同意即可。"""
+        """普通成员可普通投票；负责人/管理员使用独立管理审核可立即通过。"""
         seed = get_seed()
         p = self._project("ProjLeaderRule")
         zhuo_id = seed["users"]["zhuo"]
@@ -2798,20 +2847,28 @@ class TestPaymentWorkflow:
         # 普通成员（非负责人）点同意无效
         client.post("/logout")
         login(client, "zhuo")
-        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
         _db.session.refresh(tx)
         assert tx.status == "pending"
 
-        # 管理员同意后直接生效
+        # 管理员使用管理审核后直接生效
         client.post("/logout")
         login(client, "admin", "admin123!")
-        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
         _db.session.refresh(tx)
         assert tx.status == "active"
         assert tx.payment_status == "approved"
 
     def test_leader_request_requires_second_approval(self, client):
-        """负责人发起时已具备同意权，不再生成无法处理的自我审批待办。"""
+        """负责人发起后不自动同意；可点击负责人管理审核完成。"""
         p = self._project("ProjLeaderCreate")
         login(client, "wang")
         self._new_expense(client, p.id, "88.00")
@@ -2824,13 +2881,17 @@ class TestPaymentWorkflow:
         req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
         assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 0
 
-        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
         _db.session.refresh(tx)
         assert tx.status == "active"
         assert tx.payment_status == "approved"
         assert req.status == "executed"
 
-    def test_approval_progress_ignores_applicant_auto_confirmation(self, client):
+    def test_approval_progress_and_dual_leader_actions(self, client):
         p = self._project("ProjApprovalDisplay")
         login(client, "si")
         self._new_expense(client, p.id, "120.00")
@@ -2840,16 +2901,43 @@ class TestPaymentWorkflow:
             .first()
         )
 
+        # 发起人不是自动同意：初始为 0/2，且发起人自己可以普通同意。
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "流程 1/2" in html
-        assert "发起人已确认，等待负责人审核" in html
-        assert f"/transactions/{tx.id}/create-approve" not in html
+        assert "成员同意 0/2" in html
+        assert "普通同意" in html
+        assert f"/transactions/{tx.id}/create-approve" in html
+        assert "负责人审核通过" not in html
 
+        # 负责人首次进入：同时看到普通同意 + 负责人审核通过两个入口。
         client.post("/logout")
         login(client, "wang")
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "流程 1/2" in html
+        assert "成员同意 0/2" in html
+        assert "普通同意" in html
+        assert "负责人审核通过" in html
         assert f"/transactions/{tx.id}/create-approve" in html
+
+        # 负责人先点普通同意：进度 1/2，仍未完成，但负责人审核入口必须保留。
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "pending"
+        html = client.get(f"/projects/{p.id}").get_data(as_text=True)
+        assert "成员同意 1/2" in html
+        assert "我已普通同意" in html
+        assert "负责人审核通过" in html
+
+        # 负责人可以继续使用管理审核直接完成，不受已普通同意记录影响。
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
 
     def test_expense_cannot_bypass_finance_workflow(self, client):
         """支出即使不提交旧开关字段，也必须等待财务打款和回单闭环。"""
@@ -2921,10 +3009,14 @@ class TestPaymentWorkflow:
         assert tx.settled is False
         assert tx.payment_status == "pending"
 
-        # 2) 项目负责人王洪飞同意 → 已批准待付款
+        # 2) 项目负责人王洪飞使用管理审核 → 已批准待付款
         client.post("/logout")
         login(client, "wang")
-        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
         _db.session.refresh(tx)
         assert tx.status == "active"
         assert tx.payment_status == "approved"
@@ -3017,6 +3109,15 @@ class TestPaymentWorkflow:
             .order_by(Transaction.id.desc()).first()
         )
         assert tx.settled is False
+        # 管理员发起后同样先待审批，使用管理员审核通过后才进入财务确认到账。
+        assert tx.status == "pending"
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
         html = client.get("/finance").get_data(as_text=True)
         assert "待确认到账" in html
 
@@ -3064,6 +3165,11 @@ class TestPaymentWorkflow:
             },
             follow_redirects=True,
         )
+        client.post(
+            f"/transactions/{tx.id}/edit-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
         _db.session.refresh(tx)
         assert tx.amount_cents == 50_000
         assert tx.paid_amount_cents == 50_000
@@ -3080,7 +3186,11 @@ class TestPaymentWorkflow:
         )
         client.post("/logout")
         login(client, "wang")
-        client.post(f"/transactions/{tx.id}/create-approve", follow_redirects=True)
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
         client.post("/logout")
         login(client, "admin", "admin123!")
 
@@ -3096,3 +3206,384 @@ class TestPaymentWorkflow:
         mine = [pl for pl in plans if pl.user_id == admin.id]
         assert mine and mine[0].pending_count >= 1
         assert any(pid == p.id for pid, _n, _c in mine[0].projects)
+
+
+class TestMultiMemberApprovalRules:
+    """全员普通审批 + 负责人/管理员独立管理审核。"""
+
+    @staticmethod
+    def _project(name, leader="wang"):
+        seed = get_seed()
+        p = Project(
+            name=name,
+            expected_income_cents=0,
+            broker_fee_mode="percent",
+            broker_fee_direction="we_pay_separate",
+            referral_ratio=Decimal("0"),
+            status="open",
+            leader_user_id=seed["users"][leader],
+            planned_start_date=date(2026, 1, 1),
+            planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(p)
+        _db.session.flush()
+        for username in ("admin", "wang", "si", "hu"):
+            _db.session.add(
+                ProjectMember(
+                    project_id=p.id,
+                    user_id=seed["users"][username],
+                )
+            )
+        _db.session.commit()
+        return p
+
+    @staticmethod
+    def _new_income(client, project_id, amount="1000.00", note="审批测试"):
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project_id,
+                "type": "income",
+                "amount_yuan": amount,
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "note": note,
+            },
+            follow_redirects=True,
+        )
+        return (
+            Transaction.query.filter_by(project_id=project_id)
+            .order_by(Transaction.id.desc())
+            .first()
+        )
+
+    def test_all_non_admin_members_must_vote_and_initiator_is_not_automatic(self, client):
+        seed = get_seed()
+        p = self._project("ProjAllMembersVote", leader="hu")
+
+        login(client, "si")
+        tx = self._new_income(client, p.id)
+        req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
+
+        # admin 不计入 N；发起人 si 已包含在 3 人快照中，但未被自动记同意。
+        voter_ids = {
+            int(row[0])
+            for row in _db.session.query(ApprovalRequestVoter.user_id)
+            .filter(
+                ApprovalRequestVoter.request_type == APPROVAL_TX_CREATE,
+                ApprovalRequestVoter.request_id == req.id,
+            )
+            .all()
+        }
+        assert voter_ids == {
+            seed["users"]["wang"],
+            seed["users"]["si"],
+            seed["users"]["hu"],
+        }
+        assert seed["users"]["admin"] not in voter_ids
+        assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 0
+        assert tx.status == "pending"
+
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "pending"
+        assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 1
+
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "pending"
+
+        # 负责人胡文泰用普通身份投最后一票，3/3 后自动生效，不产生管理覆盖记录。
+        client.post("/logout")
+        login(client, "hu")
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        assert req.status == "executed"
+        assert ApprovalRequestOverride.query.filter_by(
+            request_type=APPROVAL_TX_CREATE, request_id=req.id
+        ).count() == 0
+
+    def test_leader_keeps_override_after_ordinary_vote(self, client):
+        p = self._project("ProjLeaderDualAction", leader="wang")
+        login(client, "wang")
+        tx = self._new_income(client, p.id, note="负责人双入口")
+        req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
+
+        # 负责人先普通同意：1/2，尚未完成。
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "pending"
+        html = client.get("/approvals").get_data(as_text=True)
+        assert "我已普通同意" in html
+        assert "负责人审核通过" in html
+
+        # 同一负责人再使用管理审核：普通同意和管理审核两条记录并存。
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        assert TransactionCreateApproval.query.filter_by(
+            request_id=req.id, user_id=get_seed()["users"]["wang"]
+        ).count() == 1
+        override = ApprovalRequestOverride.query.filter_by(
+            request_type=APPROVAL_TX_CREATE,
+            request_id=req.id,
+            user_id=get_seed()["users"]["wang"],
+        ).one()
+        assert override.approver_role == "leader"
+
+    def test_admin_is_not_counted_and_uses_separate_override(self, client):
+        seed = get_seed()
+        p = self._project("ProjAdminNotVoter", leader="wang")
+        login(client, "admin", "admin123!")
+        tx = self._new_income(client, p.id, note="管理员不计数")
+        req = TransactionCreateRequest.query.filter_by(transaction_id=tx.id).one()
+
+        voter_ids = {
+            int(row[0])
+            for row in _db.session.query(ApprovalRequestVoter.user_id)
+            .filter(
+                ApprovalRequestVoter.request_type == APPROVAL_TX_CREATE,
+                ApprovalRequestVoter.request_id == req.id,
+            )
+            .all()
+        }
+        assert seed["users"]["admin"] not in voter_ids
+        assert len(voter_ids) == 3
+
+        # admin 不能走普通同意入口。
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "pending"
+        assert TransactionCreateApproval.query.filter_by(request_id=req.id).count() == 0
+
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        override = ApprovalRequestOverride.query.filter_by(
+            request_type=APPROVAL_TX_CREATE,
+            request_id=req.id,
+            user_id=seed["users"]["admin"],
+        ).one()
+        assert override.approver_role == "admin"
+
+    def test_other_seven_request_types_use_the_same_approval_engine(self, client):
+        seed = get_seed()
+        p = self._project("ProjAllApprovalTypes", leader="wang")
+        pid = int(p.id)
+
+        # 准备一笔正式流水，供修改、删除申请使用。
+        tx = Transaction(
+            project_id=pid,
+            status="active",
+            type="income",
+            amount_cents=100_000,
+            occur_date=date.today(),
+            settled=True,
+            fund_account=FundAccount.PUBLIC.value,
+            counterparty="业主[甲方]",
+            note="待修改",
+            created_by_user_id=seed["users"]["si"],
+        )
+        _db.session.add(tx)
+        _db.session.commit()
+
+        # 1. 修改流水：成员发起，负责人管理审核。
+        login(client, "si")
+        client.post(
+            f"/transactions/{tx.id}/edit",
+            data={
+                "type": "income",
+                "amount_yuan": "1200.00",
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "已修改",
+            },
+            follow_redirects=True,
+        )
+        edit_req = TransactionEditRequest.query.filter_by(
+            transaction_id=tx.id, status="open"
+        ).one()
+        assert TransactionEditApproval.query.filter_by(request_id=edit_req.id).count() == 0
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/transactions/{tx.id}/edit-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.amount_cents == 120_000 and tx.note == "已修改"
+        assert edit_req.status == "executed"
+
+        # 2. 删除流水：成员发起，管理员管理审核。
+        client.post("/logout")
+        login(client, "si")
+        client.post(f"/transactions/{tx.id}/delete-request")
+        delete_req = TransactionDeleteRequest.query.filter_by(
+            transaction_id=tx.id, status="open"
+        ).one()
+        assert TransactionDeleteApproval.query.filter_by(request_id=delete_req.id).count() == 0
+        client.post("/logout")
+        login(client, "admin", "admin123!")
+        client.post(
+            f"/transactions/{tx.id}/delete-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.is_void is True
+        assert delete_req.status == "executed"
+
+        # 3. 追加应收：负责人管理审核。
+        client.post("/logout")
+        login(client, "si")
+        client.post(
+            f"/projects/{pid}/adjust",
+            data={"amount_yuan": "500.00", "note": "新增应收"},
+            follow_redirects=True,
+        )
+        adj = ProjectExpectedIncomeAdjustment.query.filter_by(
+            project_id=pid, status="pending"
+        ).one()
+        assert ApprovalRequestVoter.query.filter_by(
+            request_type=APPROVAL_PROJECT_ADJUST, request_id=adj.id
+        ).count() == 3
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/projects/{pid}/adjust-approve/{adj.id}",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(adj)
+        assert adj.status == "executed"
+
+        # 4. 计划结束日期：负责人管理审核。
+        client.post("/logout")
+        login(client, "si")
+        client.post(
+            f"/projects/{pid}/end-date-change",
+            data={"new_end_date": "2027-01-31"},
+            follow_redirects=True,
+        )
+        date_req = ProjectEndDateChangeRequest.query.filter_by(
+            project_id=pid, status="open"
+        ).one()
+        assert ApprovalRequestVoter.query.filter_by(
+            request_type=APPROVAL_PROJECT_END_DATE, request_id=date_req.id
+        ).count() == 3
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/projects/{pid}/end-date-change-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.planned_end_date == date(2027, 1, 31)
+
+        # 5. 完工：负责人管理审核。
+        client.post("/logout")
+        login(client, "si")
+        client.post(f"/projects/{pid}/end-request")
+        end_req = ProjectEndRequest.query.filter_by(
+            project_id=pid, status="open"
+        ).one()
+        assert ApprovalRequestVoter.query.filter_by(
+            request_type=APPROVAL_PROJECT_END, request_id=end_req.id
+        ).count() == 3
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/projects/{pid}/end-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "completed"
+
+        # 6. 复活：发起人普通同意后仍未完成，负责人可用管理审核直接恢复。
+        client.post("/logout")
+        login(client, "si")
+        client.post(f"/projects/{pid}/revive-request")
+        revive_req = ProjectReviveRequest.query.filter_by(
+            project_id=pid, status="open"
+        ).one()
+        assert ApprovalRequestVoter.query.filter_by(
+            request_type=APPROVAL_PROJECT_REVIVE, request_id=revive_req.id
+        ).count() == 3
+        client.post(
+            f"/projects/{pid}/revive-approve",
+            data={"approval_mode": "ordinary"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "completed"
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/projects/{pid}/revive-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(p)
+        assert p.status == "open"
+        assert ApprovalRequestOverride.query.filter_by(
+            request_type=APPROVAL_PROJECT_REVIVE,
+            request_id=revive_req.id,
+            user_id=seed["users"]["wang"],
+        ).count() == 1
+
+        # 7. 删除项目：管理员发起后也必须再走管理审核。
+        client.post("/logout")
+        login(client, "admin", "admin123!")
+        client.post(f"/projects/{pid}/delete-request")
+        project_delete_req = ProjectDeleteRequest.query.filter_by(
+            project_id=pid, status="open"
+        ).one()
+        assert Project.query.filter_by(id=pid).first() is not None
+        assert ApprovalRequestVoter.query.filter_by(
+            request_type=APPROVAL_PROJECT_DELETE,
+            request_id=project_delete_req.id,
+        ).count() == 3
+        client.post(
+            f"/projects/{pid}/delete-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        assert Project.query.filter_by(id=pid).first() is None

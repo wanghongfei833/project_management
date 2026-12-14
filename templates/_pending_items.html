@@ -9,21 +9,37 @@
       <div class="small mt-1">{{ item.summary }}</div>
       <div class="text-muted" style="font-size:.75rem;">
         {{ item.requester }} 发起{% if item.created_at %} · {{ item.created_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
-        {%- if item.required_count %} · 流程 {{ 2 if item.approved_count >= item.required_count else 1 }}/2{% endif %}
+        · 成员同意 {{ item.approved_count }}/{{ item.required_count }}
+        {%- if item.override_approved %} · {{ item.override_label }}
+        {%- elif item.all_members_approved %} · 全部成员已同意
+        {%- endif %}
       </div>
     </div>
     <div class="flex-shrink-0">
-      {% if item.approved_by_me %}
-        <span class="badge text-bg-light border text-muted">
-          {% if item.approved_count >= item.required_count %}我已同意{% else %}发起人已确认{% endif %}
-        </span>
-      {% else %}
-        <form method="post" action="{{ item.approve_url }}" class="mb-0">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="hidden" name="next" value="{{ url_for('main.approvals_list') }}">
-          <button type="submit" class="btn btn-sm btn-success">同意</button>
-        </form>
-      {% endif %}
+      <div class="d-flex flex-wrap align-items-center justify-content-end gap-1">
+        {% if item.can_ordinary_vote %}
+          <form method="post" action="{{ item.approve_url }}" class="mb-0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="approval_mode" value="ordinary">
+            <input type="hidden" name="next" value="{{ url_for('main.approvals_list') }}">
+            <button type="submit" class="btn btn-sm btn-outline-primary py-0">普通同意</button>
+          </form>
+        {% elif item.approved_by_me and not item.override_approved and not item.all_members_approved %}
+          <span class="badge text-bg-light border text-muted">我已普通同意</span>
+        {% elif not item.has_action and not item.approved_by_me %}
+          <span class="badge text-bg-light border text-muted">等待其他成员</span>
+        {% endif %}
+
+        {% if item.can_override %}
+          <form method="post" action="{{ item.approve_url }}" class="mb-0"
+                onsubmit="return confirm('确认直接审核通过并立即生效？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="approval_mode" value="override">
+            <input type="hidden" name="next" value="{{ url_for('main.approvals_list') }}">
+            <button type="submit" class="btn btn-sm btn-success py-0">{{ item.override_button_label }}</button>
+          </form>
+        {% endif %}
+      </div>
     </div>
   </div>
 {% endfor %}

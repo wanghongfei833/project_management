@@ -14,6 +14,27 @@ class Role(str, Enum):
     VIEWER = "viewer"
 
 
+APPROVAL_TX_CREATE = "tx_create"
+APPROVAL_TX_EDIT = "tx_edit"
+APPROVAL_TX_DELETE = "tx_delete"
+APPROVAL_PROJECT_ADJUST = "project_adjust"
+APPROVAL_PROJECT_END = "project_end"
+APPROVAL_PROJECT_REVIVE = "project_revive"
+APPROVAL_PROJECT_DELETE = "project_delete"
+APPROVAL_PROJECT_END_DATE = "project_end_date"
+
+APPROVAL_REQUEST_TYPES = (
+    APPROVAL_TX_CREATE,
+    APPROVAL_TX_EDIT,
+    APPROVAL_TX_DELETE,
+    APPROVAL_PROJECT_ADJUST,
+    APPROVAL_PROJECT_END,
+    APPROVAL_PROJECT_REVIVE,
+    APPROVAL_PROJECT_DELETE,
+    APPROVAL_PROJECT_END_DATE,
+)
+
+
 class User(db.Model, UserMixin):
     __tablename__ = "users"
 
@@ -314,6 +335,47 @@ class ProjectMember(db.Model):
 
     project = db.relationship("Project", back_populates="members")
     user = db.relationship("User")
+
+
+class ApprovalRequestVoter(db.Model):
+    """审批发起时冻结的普通审批人名单。
+
+    普通审批人 = 项目内启用中的非 admin 成员。发起人不自动同意，
+    因此也会保留在这张表中，后续需要自己点击一次「普通同意」。
+    """
+
+    __tablename__ = "approval_request_voters"
+
+    request_type = db.Column(db.String(32), primary_key=True)
+    request_id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ApprovalRequestOverride(db.Model):
+    """负责人或管理员的管理审核记录。
+
+    管理审核与普通同意分表保存，因此同一个人可以先点「普通同意」，
+    之后即使普通流程仍未完成，也仍可另行点击「负责人/管理员审核通过」。
+    """
+
+    __tablename__ = "approval_request_overrides"
+
+    request_type = db.Column(db.String(32), primary_key=True)
+    request_id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    approver_role = db.Column(db.String(16), nullable=False)  # leader / admin
+    approved_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class ProjectLogRule(db.Model):

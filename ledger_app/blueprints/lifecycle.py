@@ -2,6 +2,80 @@
 from ._common import *  # noqa: F401,F403
 
 
+def _execute_project_end_date_change(
+    project: Project, req: ProjectEndDateChangeRequest, actor_id: int
+) -> None:
+    project.planned_end_date = req.new_end_date
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    _log_project_activity(
+        int(project.id),
+        "project.end_date_execute",
+        f"结束日期变更审批通过：{req.old_end_date} → {req.new_end_date}",
+    )
+
+
+def _execute_project_end(
+    project: Project, req: ProjectEndRequest, actor_id: int
+) -> None:
+    project.status = "completed"
+    project.ended_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    _log_project_activity(
+        int(project.id),
+        "project.end_execute",
+        "项目完工审批通过，进入财务清算阶段",
+    )
+
+
+def _execute_project_revive(
+    project: Project, req: ProjectReviveRequest, actor_id: int
+) -> None:
+    project.status = "open"
+    project.ended_at = None
+    project.closed_at = None
+    project.terminated_at = None
+    project.close_note = None
+    req.status = "executed"
+    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    req.executed_by_user_id = int(actor_id)
+    _log_project_activity(
+        int(project.id),
+        "project.revive_execute",
+        "项目复活审批通过，恢复为进行中",
+    )
+
+
+def _execute_project_adjustment(
+    project: Project, adj: ProjectExpectedIncomeAdjustment, actor_id: int
+) -> None:
+    # 追加应收没有单独执行字段，状态改为 executed 即可计入统计。
+    adj.status = "executed"
+    _log_project_activity(
+        int(project.id),
+        "project.adjust_execute",
+        f"追加应收审批通过：¥{format_cents(int(adj.amount_cents))}"
+        + (f"（{adj.note}）" if adj.note else ""),
+        detail=f"adjustment_id={adj.id}",
+    )
+
+
+def _execute_project_delete(
+    project: Project, req: ProjectDeleteRequest, actor_id: int
+) -> None:
+    pname = project.name
+    pid = int(project.id)
+    _log_project_activity(
+        pid,
+        "project.delete_execute",
+        f"删除项目审批通过：「{pname}」（项目 ID {pid}）",
+    )
+    _do_delete_project(project)
+
+
 
 @bp.route("/projects/<int:project_id>/end-date-change", methods=["GET", "POST"])
 @login_required
@@ -41,33 +115,17 @@ def project_end_date_change(project_id: int):
         )
         db.session.add(req)
         db.session.flush()
-        if not (is_admin() or _is_project_leader(current_user.id, p.id)):
-            db.session.add(ProjectEndDateChangeApproval(
-                request_id=req.id, user_id=current_user.id
-            ))
+        ensure_request_voters(APPROVAL_PROJECT_END_DATE, req)
         _log_project_activity(
             int(p.id),
             "project.end_date_request",
             f"发起计划结束日期变更：{old_end} → {new_end}",
         )
-        db.session.flush()
-
-        # admin 发起即自动执行
-        if _project_end_date_change_can_execute(req):
-            p.planned_end_date = req.new_end_date
-            req.status = "executed"
-            req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            req.executed_by_user_id = current_user.id
-            _log_project_activity(
-                int(p.id),
-                "project.end_date_execute",
-                f"结束日期变更自动执行：{req.old_end_date} → {req.new_end_date}",
-            )
-            db.session.commit()
-            flash("结束日期变更申请已提交，条件满足已自动生效", "success")
-        else:
-            db.session.commit()
-            flash("已提交结束日期变更申请，待项目负责人或管理员同意后生效", "success")
+        db.session.commit()
+        flash(
+            "已提交结束日期变更申请，待项目成员全部普通同意或负责人/管理员审核通过后生效",
+            "success",
+        )
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     return redirect(url_for("main.project_detail", project_id=p.id))
@@ -81,46 +139,43 @@ def project_end_date_change_approve(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if not is_admin() and not _is_project_leader(current_user.id, p.id):
-        flash("你不是该项目成员，无法同意", "danger")
-        return redirect(url_for("main.projects_list"))
-
     req = _open_project_end_date_change_request(p.id)
     if not req:
         flash("没有待审批的结束日期变更申请", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    exists = ProjectEndDateChangeApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(p.id))
+    result = record_approval_vote(
+        APPROVAL_PROJECT_END_DATE,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    db.session.add(ProjectEndDateChangeApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(p.id),
-        "project.end_date_approve",
-        f"用户 {current_user.username} 同意结束日期变更（{req.old_end_date} → {req.new_end_date}）",
+        (
+            "project.end_date_override"
+            if result.mode == "override"
+            else "project.end_date_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过结束日期变更"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意结束日期变更"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接生效
-    if _project_end_date_change_can_execute(req):
-        p.planned_end_date = req.new_end_date
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(p.id),
-            "project.end_date_execute",
-            f"结束日期变更自动执行：{req.old_end_date} → {req.new_end_date}",
-        )
-        db.session.commit()
-        flash("结束日期变更已同意，条件满足已自动执行生效", "success")
-    else:
-        db.session.commit()
-        flash("已同意结束日期变更，等待项目负责人或管理员处理", "success")
+    if result.state.is_approved:
+        _execute_project_end_date_change(p, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -137,22 +192,18 @@ def project_end_date_change_execute(project_id: int):
         flash("没有待审批的结束日期变更申请", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
+    if not (is_admin() or _is_project_leader(current_user.id, p.id)):
+        flash("只有项目负责人或管理员可以执行审批通过的变更", "danger")
+        return redirect(url_for("main.project_detail", project_id=p.id))
+
     if not _project_end_date_change_can_execute(req):
         flash(
-            "须项目负责人或至少一名管理员同意后，才能执行结束日期调整。",
+            "结束日期变更申请尚未通过：需全部普通成员同意，或由负责人/管理员完成管理审核。",
             "warning",
         )
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    p.planned_end_date = req.new_end_date
-    req.status = "executed"
-    req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    req.executed_by_user_id = current_user.id
-    _log_project_activity(
-        int(p.id),
-        "project.end_date_execute",
-        f"管理员执行计划结束日期变更：{req.old_end_date} → {req.new_end_date}",
-    )
+    _execute_project_end_date_change(p, req, current_user.id)
     db.session.commit()
     flash("结束日期已更新", "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
@@ -213,34 +264,17 @@ def project_end_request(project_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    if not (is_admin() or _is_project_leader(current_user.id, p.id)):
-        db.session.add(ProjectEndApproval(
-            request_id=req.id, user_id=current_user.id
-        ))
+    ensure_request_voters(APPROVAL_PROJECT_END, req)
     _log_project_activity(
         int(p.id),
         "project.end_request",
         f"发起项目完工申请",
     )
-    db.session.flush()
-
-    # admin 发起即自动执行
-    if _project_end_can_execute(req):
-        p.status = "completed"
-        p.ended_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(p.id),
-            "project.end_execute",
-            "项目已完工，进入财务清算",
-        )
-        db.session.commit()
-        flash("项目完工申请已通过，项目进入财务清算阶段", "success")
-    else:
-        db.session.commit()
-        flash("已提交项目完工申请，待审核通过后进入财务清算阶段", "success")
+    db.session.commit()
+    flash(
+        "已提交项目完工申请，待项目成员全部普通同意或负责人/管理员审核通过后进入财务清算",
+        "success",
+    )
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -252,47 +286,43 @@ def project_end_approve(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if not is_admin() and not _is_project_leader(current_user.id, p.id):
-        flash("你不是该项目成员，无法同意", "danger")
-        return redirect(url_for("main.projects_list"))
-
     req = _open_project_end_request(p.id)
     if not req:
         flash("没有待审批的终止申请", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    exists = ProjectEndApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(p.id))
+    result = record_approval_vote(
+        APPROVAL_PROJECT_END,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    db.session.add(ProjectEndApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(p.id),
-        "project.end_approve",
-        f"用户 {current_user.username} 同意项目完工",
+        (
+            "project.end_override"
+            if result.mode == "override"
+            else "project.end_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过项目完工"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意项目完工"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接冻结项目
-    if _project_end_can_execute(req):
-        p.status = "completed"
-        p.ended_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(
-            int(p.id),
-            "project.end_execute",
-            "项目已完工，进入财务清算",
-        )
-        db.session.commit()
-        flash("项目完工已同意，项目进入财务清算阶段", "success")
-    else:
-        db.session.commit()
-        flash("已同意项目完工，等待项目负责人或管理员处理", "success")
+    if result.state.is_approved:
+        _execute_project_end(p, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -414,28 +444,13 @@ def project_revive_request(project_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    if not (is_admin() or _is_project_leader(current_user.id, p.id)):
-        db.session.add(ProjectReviveApproval(
-            request_id=req.id, user_id=current_user.id
-        ))
+    ensure_request_voters(APPROVAL_PROJECT_REVIVE, req)
     _log_project_activity(int(p.id), "project.revive_request", "发起复活项目申请")
-    db.session.flush()
-
-    if _project_revive_can_execute(req):
-        p.status = "open"
-        p.ended_at = None
-        p.closed_at = None
-        p.terminated_at = None
-        p.close_note = None
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(int(p.id), "project.revive_execute", "项目已复活，恢复为进行中状态")
-        db.session.commit()
-        flash("复活申请已提交，条件满足已自动执行，项目已恢复", "success")
-    else:
-        db.session.commit()
-        flash("已提交复活项目申请，待审核通过后项目将恢复为进行中", "success")
+    db.session.commit()
+    flash(
+        "已提交复活项目申请，待项目成员全部普通同意或负责人/管理员审核通过后恢复为进行中",
+        "success",
+    )
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -447,38 +462,43 @@ def project_revive_approve(project_id: int):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
 
-    if not is_admin() and not _is_project_leader(current_user.id, p.id):
-        flash("你不是该项目成员，无法同意", "danger")
-        return redirect(url_for("main.projects_list"))
-
     req = _open_project_revive_request(p.id)
     if not req:
         flash("没有待审批的复活申请", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    if ProjectReviveApproval.query.filter_by(request_id=req.id, user_id=current_user.id).first():
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(p.id))
+    result = record_approval_vote(
+        APPROVAL_PROJECT_REVIVE,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    db.session.add(ProjectReviveApproval(request_id=req.id, user_id=current_user.id))
-    _log_project_activity(int(p.id), "project.revive_approve", f"用户 {current_user.username} 同意复活项目")
-    db.session.flush()
-
-    if _project_revive_can_execute(req):
-        p.status = "open"
-        p.ended_at = None
-        p.closed_at = None
-        p.terminated_at = None
-        p.close_note = None
-        req.status = "executed"
-        req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        req.executed_by_user_id = current_user.id
-        _log_project_activity(int(p.id), "project.revive_execute", "项目已复活，恢复为进行中状态")
-        db.session.commit()
-        flash("复活项目已同意，条件满足已自动执行，项目已恢复", "success")
-    else:
-        db.session.commit()
-        flash("已同意复活项目，等待项目负责人或管理员处理", "success")
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
+    _log_project_activity(
+        int(p.id),
+        (
+            "project.revive_override"
+            if result.mode == "override"
+            else "project.revive_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过项目复活"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意项目复活"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
+    )
+    if result.state.is_approved:
+        _execute_project_revive(p, req, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
@@ -546,92 +566,98 @@ def projects_delete_request(project_id: int):
     )
     db.session.add(req)
     db.session.flush()
-    db.session.add(ProjectDeleteApproval(request_id=req.id, user_id=current_user.id))
+    ensure_request_voters(APPROVAL_PROJECT_DELETE, req)
     _log_project_activity(
         int(p.id),
         "project.delete_request",
         "发起「删除项目」申请",
     )
-    db.session.flush()
-
-    # admin 发起即自动执行删除
-    non_admin_ids = _approval_required_user_ids(int(p.id))
-    approved_ids = {a.user_id for a in req.approvals}
-    can_exec = (
-        is_admin()
-        or (bool(non_admin_ids) and non_admin_ids.issubset(approved_ids))
-        or _approval_user_ids_include_any_admin(approved_ids)
-    )
-    if can_exec:
-        pname = p.name
-        pid = int(p.id)
-        _log_project_activity(
-            pid,
-            "project.delete_execute",
-            f"管理员执行删除项目「{pname}」（项目 ID {pid}）",
-        )
-        _do_delete_project(p)
-        db.session.commit()
-        flash("删除项目已发起，条件满足已自动执行", "success")
-        return redirect(url_for("main.projects_list"))
-
     db.session.commit()
-    flash("已发起删除申请，待项目负责人或管理员同意", "success")
+    flash(
+        "已发起删除申请，待项目成员全部普通同意或负责人/管理员审核通过后执行",
+        "success",
+    )
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 
 @bp.post("/projects/<int:project_id>/delete-approve")
 @login_required
 def projects_delete_approve(project_id: int):
-    if not is_admin() and not _is_project_leader(current_user.id, project_id):
-        flash("你不是该项目成员，无法同意删除", "danger")
-        return redirect(url_for("main.projects_list"))
-
     req = ProjectDeleteRequest.query.filter_by(project_id=project_id, status="open").first()
     if not req:
         flash("没有待处理的删除申请", "warning")
         return redirect(url_for("main.project_detail", project_id=project_id))
 
-    exists = ProjectDeleteApproval.query.filter_by(
-        request_id=req.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    p = db.session.get(Project, project_id)
+    if not p:
+        flash("项目不存在，申请已失效", "warning")
+        return redirect(url_for("main.projects_list"))
+
+    leader_id = _project_leader_user_id(int(p.id))
+    result = record_approval_vote(
+        APPROVAL_PROJECT_DELETE,
+        req,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=project_id))
 
-    db.session.add(ProjectDeleteApproval(request_id=req.id, user_id=current_user.id))
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
     _log_project_activity(
         int(project_id),
-        "project.delete_approve",
-        f"用户 {current_user.username} 同意删除项目",
+        (
+            "project.delete_override"
+            if result.mode == "override"
+            else "project.delete_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过删除项目"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意删除项目"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
     )
-    db.session.flush()
-
-    # 自动执行：条件满足时直接删除，无需再点「执行删除」
-    p = db.session.get(Project, project_id)
-    non_admin_ids = _approval_required_user_ids(int(project_id))
-    approved_ids = {a.user_id for a in req.approvals}
-    can_exec = (
-        is_admin()
-        or (bool(non_admin_ids) and non_admin_ids.issubset(approved_ids))
-        or _approval_user_ids_include_any_admin(approved_ids)
-    )
-    if p and can_exec:
-        # 手动执行与 projects_delete_execute 相同的清理逻辑（不调用路由避免重定向）
-        pname = p.name
-        pid = int(p.id)
-        _log_project_activity(
-            pid,
-            "project.delete_execute",
-            f"管理员执行删除项目「{pname}」（项目 ID {pid}）",
-        )
-        _do_delete_project(p)
+    if result.state.is_approved:
+        _execute_project_delete(p, req, current_user.id)
         db.session.commit()
-        flash("删除项目已同意，条件满足已自动执行", "success")
+        flash("删除项目已审核通过并执行", "success")
         return redirect(url_for("main.projects_list"))
-    else:
-        db.session.commit()
-        flash("已同意删除，等待项目负责人或管理员处理", "success")
+
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
+    return redirect(url_for("main.project_detail", project_id=project_id))
+
+
+@bp.post("/projects/<int:project_id>/delete-cancel")
+@login_required
+def projects_delete_cancel(project_id: int):
+    p = db.session.get(Project, project_id)
+    req = ProjectDeleteRequest.query.filter_by(
+        project_id=project_id, status="open"
+    ).first()
+    if not p or not req:
+        flash("没有待处理的删除申请", "warning")
+        return redirect(
+            url_for("main.project_detail", project_id=project_id)
+            if p
+            else url_for("main.projects_list")
+        )
+    if not (is_admin() or req.created_by_user_id == current_user.id):
+        flash("无权限取消该删除申请", "danger")
+        return redirect(url_for("main.project_detail", project_id=project_id))
+
+    req.status = "cancelled"
+    _log_project_activity(
+        int(project_id),
+        "project.delete_cancel",
+        f"{current_user.username} 取消删除项目申请",
+    )
+    db.session.commit()
+    flash("已取消删除项目申请", "success")
     return redirect(url_for("main.project_detail", project_id=project_id))
 
 
@@ -645,6 +671,124 @@ def _do_delete_project(p: Project) -> None:
     txs = Transaction.query.filter_by(project_id=pid).all()
     tx_ids = [t.id for t in txs]
     members = ProjectMember.query.filter_by(project_id=pid).all()
+
+    # 通用审批快照/管理审核表是多态表，需要按申请类型与项目内申请 ID 一并清理。
+    flow_request_ids = {
+        APPROVAL_TX_CREATE: [
+            int(row[0])
+            for row in db.session.query(TransactionCreateRequest.id)
+            .filter(TransactionCreateRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_TX_EDIT: [
+            int(row[0])
+            for row in db.session.query(TransactionEditRequest.id)
+            .filter(TransactionEditRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_TX_DELETE: [
+            int(row[0])
+            for row in db.session.query(TransactionDeleteRequest.id)
+            .filter(TransactionDeleteRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_PROJECT_ADJUST: [
+            int(row[0])
+            for row in db.session.query(ProjectExpectedIncomeAdjustment.id)
+            .filter(ProjectExpectedIncomeAdjustment.project_id == pid)
+            .all()
+        ],
+        APPROVAL_PROJECT_END: [
+            int(row[0])
+            for row in db.session.query(ProjectEndRequest.id)
+            .filter(ProjectEndRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_PROJECT_REVIVE: [
+            int(row[0])
+            for row in db.session.query(ProjectReviveRequest.id)
+            .filter(ProjectReviveRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_PROJECT_DELETE: [
+            int(row[0])
+            for row in db.session.query(ProjectDeleteRequest.id)
+            .filter(ProjectDeleteRequest.project_id == pid)
+            .all()
+        ],
+        APPROVAL_PROJECT_END_DATE: [
+            int(row[0])
+            for row in db.session.query(ProjectEndDateChangeRequest.id)
+            .filter(ProjectEndDateChangeRequest.project_id == pid)
+            .all()
+        ],
+    }
+    for request_type, request_ids in flow_request_ids.items():
+        if not request_ids:
+            continue
+        db.session.query(ApprovalRequestVoter).filter(
+            ApprovalRequestVoter.request_type == request_type,
+            ApprovalRequestVoter.request_id.in_(request_ids),
+        ).delete(synchronize_session=False)
+        db.session.query(ApprovalRequestOverride).filter(
+            ApprovalRequestOverride.request_type == request_type,
+            ApprovalRequestOverride.request_id.in_(request_ids),
+        ).delete(synchronize_session=False)
+
+    # 先清理所有审批申请及其旧版审批记录，再删除流水/调整/项目，避免外键冲突。
+    workflow_models = {
+        APPROVAL_TX_CREATE: (
+            TransactionCreateRequest,
+            TransactionCreateApproval,
+            "request_id",
+        ),
+        APPROVAL_TX_EDIT: (
+            TransactionEditRequest,
+            TransactionEditApproval,
+            "request_id",
+        ),
+        APPROVAL_TX_DELETE: (
+            TransactionDeleteRequest,
+            TransactionDeleteApproval,
+            "request_id",
+        ),
+        APPROVAL_PROJECT_ADJUST: (
+            ProjectExpectedIncomeAdjustment,
+            ProjectAdjustmentApproval,
+            "adjustment_id",
+        ),
+        APPROVAL_PROJECT_END: (
+            ProjectEndRequest,
+            ProjectEndApproval,
+            "request_id",
+        ),
+        APPROVAL_PROJECT_REVIVE: (
+            ProjectReviveRequest,
+            ProjectReviveApproval,
+            "request_id",
+        ),
+        APPROVAL_PROJECT_DELETE: (
+            ProjectDeleteRequest,
+            ProjectDeleteApproval,
+            "request_id",
+        ),
+        APPROVAL_PROJECT_END_DATE: (
+            ProjectEndDateChangeRequest,
+            ProjectEndDateChangeApproval,
+            "request_id",
+        ),
+    }
+    for request_type, request_ids in flow_request_ids.items():
+        if not request_ids:
+            continue
+        request_model, approval_model, key_attribute = workflow_models[request_type]
+        approval_key = getattr(approval_model, key_attribute)
+        db.session.query(approval_model).filter(
+            approval_key.in_(request_ids)
+        ).delete(synchronize_session=False)
+        db.session.query(request_model).filter(
+            request_model.id.in_(request_ids)
+        ).delete(synchronize_session=False)
 
     # Delete transaction edit workflow first
     if tx_ids:
@@ -794,30 +938,14 @@ def projects_delete_execute(project_id: int):
         flash("没有待处理的删除申请", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    members = ProjectMember.query.filter_by(project_id=p.id).all()
-    member_ids = {m.user_id for m in members}
-    # 项目负责人或管理员同意后即可执行
-    non_admin_ids = _approval_required_user_ids(int(p.id))
-    approved_ids = {a.user_id for a in req.approvals}
-    if (
-        not is_admin()
-        and not (bool(non_admin_ids) and non_admin_ids.issubset(approved_ids))
-        and not _approval_user_ids_include_any_admin(approved_ids)
-    ):
+    if not _project_delete_can_execute(req):
         flash(
-            "须项目负责人或至少一名管理员同意后，才能执行删除。",
+            "删除申请尚未通过：需全部普通成员同意，或由负责人/管理员完成管理审核。",
             "warning",
         )
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    pname = p.name
-    pid = int(p.id)
-    _log_project_activity(
-        pid,
-        "project.delete_execute",
-        f"管理员执行删除项目「{pname}」（项目 ID {pid}）",
-    )
-    _do_delete_project(p)
+    _execute_project_delete(p, req, current_user.id)
     db.session.commit()
     flash("项目已删除", "success")
     return redirect(url_for("main.projects_list"))
@@ -839,43 +967,28 @@ def project_adjust(project_id: int):
 
     form = ProjectAdjustmentForm()
     if form.validate_on_submit():
-        status = "active" if is_admin() else "pending"
         adj = ProjectExpectedIncomeAdjustment(
             project_id=p.id,
             amount_cents=yuan_to_cents(form.amount_yuan.data),
             note=form.note.data or None,
-            status=status,
+            status="pending",
             created_by_user_id=current_user.id,
         )
         db.session.add(adj)
         db.session.flush()
-
-        if status == "pending":
-            # 创建者自动同意
-            if not _is_project_leader(current_user.id, p.id):
-                db.session.add(ProjectAdjustmentApproval(
-                    adjustment_id=adj.id,
-                    user_id=current_user.id,
-                ))
-            _log_project_activity(
-                int(p.id),
-                "project.adjust_request",
-                f"发起追加应收 ¥{format_cents(int(adj.amount_cents))} 申请"
-                + (f"（{adj.note}）" if adj.note else ""),
-                detail=f"adjustment_id={adj.id}",
-            )
-            db.session.commit()
-            flash("已提交追加应收申请，待审核通过后生效", "success")
-        else:
-            _log_project_activity(
-                int(p.id),
-                "project.adjust_expected",
-                f"追加应收 ¥{format_cents(int(adj.amount_cents))}"
-                + (f"（{adj.note}）" if adj.note else ""),
-                detail=f"adjustment_id={adj.id}",
-            )
-            db.session.commit()
-            flash("已追加应收款项", "success")
+        ensure_request_voters(APPROVAL_PROJECT_ADJUST, adj)
+        _log_project_activity(
+            int(p.id),
+            "project.adjust_request",
+            f"发起追加应收 ¥{format_cents(int(adj.amount_cents))} 申请"
+            + (f"（{adj.note}）" if adj.note else ""),
+            detail=f"adjustment_id={adj.id}",
+        )
+        db.session.commit()
+        flash(
+            "已提交追加应收申请，待项目成员全部普通同意或负责人/管理员审核通过后生效",
+            "success",
+        )
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     return render_template("project_adjust.html", project=p, form=form, is_admin=is_admin())
@@ -888,39 +1001,44 @@ def project_adjust_approve(project_id: int, adjustment_id: int):
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
-    if not is_admin() and not _is_project_leader(current_user.id, p.id):
-        flash("你不是该项目成员", "danger")
-        return redirect(url_for("main.projects_list"))
-
     adj = db.session.get(ProjectExpectedIncomeAdjustment, adjustment_id)
     if not adj or int(adj.project_id) != int(p.id) or adj.status != "pending":
         flash("该追加申请不存在或已处理", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    exists = ProjectAdjustmentApproval.query.filter_by(
-        adjustment_id=adj.id, user_id=current_user.id
-    ).first()
-    if exists:
-        flash("你已同意，无需重复操作", "info")
+    leader_id = _project_leader_user_id(int(p.id))
+    result = record_approval_vote(
+        APPROVAL_PROJECT_ADJUST,
+        adj,
+        user=current_user,
+        requested_mode=request.form.get("approval_mode"),
+        leader_user_id=leader_id,
+    )
+    if _flash_approval_vote_blocked(result):
         return redirect(url_for("main.project_detail", project_id=p.id))
 
-    db.session.add(ProjectAdjustmentApproval(adjustment_id=adj.id, user_id=current_user.id))
-    db.session.flush()
-
-    # 自动执行
-    if _adjustment_can_execute(adj):
-        adj.status = "executed"
-        _log_project_activity(
-            int(p.id),
-            "project.adjust_execute",
-            f"追加应收自动执行：¥{format_cents(int(adj.amount_cents))}"
-            + (f"（{adj.note}）" if adj.note else ""),
-        )
-        db.session.commit()
-        flash("追加应收已同意，条件满足已自动执行", "success")
-    else:
-        db.session.commit()
-        flash("已同意追加应收，等待项目负责人或管理员处理", "success")
+    role_label = _approval_actor_role(
+        is_admin(), leader_id is not None and int(leader_id) == int(current_user.id)
+    )
+    _log_project_activity(
+        int(p.id),
+        (
+            "project.adjust_override"
+            if result.mode == "override"
+            else "project.adjust_approve"
+        ),
+        (
+            f"{current_user.username} 以{role_label}身份审核通过追加应收"
+            if result.mode == "override"
+            else f"{current_user.username} 普通同意追加应收"
+            f"（{result.state.approved_count}/{result.state.total_count}）"
+        ),
+        detail=f"adjustment_id={adj.id}",
+    )
+    if result.state.is_approved:
+        _execute_project_adjustment(p, adj, current_user.id)
+    db.session.commit()
+    flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=p.id))
 
 

@@ -62,6 +62,8 @@ from ..forms import (
     UserEditForm,
 )
 from ..models import (
+    ApprovalRequestOverride,
+    ApprovalRequestVoter,
     Attachment,
     FundAccount,
     FundTransfer,
@@ -121,6 +123,7 @@ from ..utils import safe_join_upload, sha256_file
 
 # 服务层：跨模块共享逻辑（权限 / 审批判定 / 项目口径 / 金额工具 / 附件）
 from ..services.access import *  # noqa: F401,F403
+from ..services.approval_flow import *  # noqa: F401,F403
 from ..services.approvals import *  # noqa: F401,F403
 from ..services.projects import *  # noqa: F401,F403
 from ..services.money import *  # noqa: F401,F403
@@ -133,6 +136,46 @@ from . import bp  # noqa: E402,F401
 
 
 DEFAULT_NEW_USER_PASSWORD = "123456!"
+
+
+def _flash_approval_vote_blocked(result) -> bool:
+    """统一输出审批动作未记录时的提示；已成功记录返回 False。"""
+    if result.code == "already_final":
+        flash("该申请已经完成审批，无需重复操作", "info")
+        return True
+    if result.code == "already_voted":
+        flash(
+            "你已普通同意；若普通流程仍未完成，仍可点击负责人/管理员审核通过。",
+            "info",
+        )
+        return True
+    if result.code == "not_allowed" and result.mode == "override":
+        flash("只有项目负责人或管理员可以使用管理审核。", "danger")
+        return True
+    if result.code == "not_allowed":
+        flash("你不是该申请发起时的普通审批人，不能点击普通同意。", "danger")
+        return True
+    return False
+
+
+def _approval_success_message(result) -> str:
+    if result.mode == "override":
+        return "管理审核已通过，事项立即生效"
+    state = result.state
+    if state.is_approved:
+        return f"全部普通成员已同意（{state.approved_count}/{state.total_count}），事项自动生效"
+    return (
+        f"已记录普通同意（{state.approved_count}/{state.total_count}），"
+        f"还需 {state.remaining_count} 人；负责人/管理员仍可审核通过"
+    )
+
+
+def _approval_actor_role(is_admin_user: bool, is_project_leader: bool) -> str:
+    if is_admin_user:
+        return "管理员"
+    if is_project_leader:
+        return "负责人"
+    return "普通成员"
 
 
 __all__ = [n for n in dir() if not n.startswith("__")]

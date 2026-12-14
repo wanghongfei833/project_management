@@ -1277,6 +1277,172 @@ def _migration_0008_project_lifecycle() -> None:
     db.session.commit()
 
 
+def _migration_0009_approval_flow() -> None:
+    """全员普通审批快照 + 负责人/管理员独立管理审核。
+
+    同时清理旧版开放申请里的「发起人自动同意」记录，避免升级后仍把发起人
+    误算成一票；随后为仍在途的申请补齐当前普通审批人快照。
+    """
+    if not _table_exists("approval_request_voters"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE approval_request_voters (
+                  request_type VARCHAR(32) NOT NULL,
+                  request_id INTEGER NOT NULL,
+                  user_id INTEGER NOT NULL,
+                  created_at DATETIME NOT NULL,
+                  PRIMARY KEY (request_type, request_id, user_id),
+                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE INDEX ix_approval_request_voters_user_id "
+                "ON approval_request_voters (user_id)"
+            )
+        )
+
+    if not _table_exists("approval_request_overrides"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE approval_request_overrides (
+                  request_type VARCHAR(32) NOT NULL,
+                  request_id INTEGER NOT NULL,
+                  user_id INTEGER NOT NULL,
+                  approver_role VARCHAR(16) NOT NULL,
+                  approved_at DATETIME NOT NULL,
+                  PRIMARY KEY (request_type, request_id, user_id),
+                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE INDEX ix_approval_request_overrides_user_id "
+                "ON approval_request_overrides (user_id)"
+            )
+        )
+
+    if not (
+        _table_exists("project_members")
+        and _table_exists("users")
+    ):
+        db.session.commit()
+        return
+
+    # (审批类型, 请求表, 普通审批表, 审批表中的请求列, 请求状态)
+    specs = (
+        (
+            "tx_create",
+            "transaction_create_requests",
+            "transaction_create_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "tx_edit",
+            "transaction_edit_requests",
+            "transaction_edit_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "tx_delete",
+            "transaction_delete_requests",
+            "transaction_delete_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "project_adjust",
+            "project_expected_income_adjustments",
+            "project_adjustment_approvals",
+            "adjustment_id",
+            "pending",
+        ),
+        (
+            "project_end",
+            "project_end_requests",
+            "project_end_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "project_revive",
+            "project_revive_requests",
+            "project_revive_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "project_delete",
+            "project_delete_requests",
+            "project_delete_approvals",
+            "request_id",
+            "open",
+        ),
+        (
+            "project_end_date",
+            "project_end_date_change_requests",
+            "project_end_date_change_approvals",
+            "request_id",
+            "open",
+        ),
+    )
+
+    for request_type, request_table, approval_table, key_column, status in specs:
+        if not (
+            _table_exists(request_table)
+            and _table_exists(approval_table)
+        ):
+            continue
+
+        # 旧版非负责人发起时会自动写入一条发起人同意；新规则要求发起人也手动点击。
+        db.session.execute(
+            text(
+                f"""
+                DELETE FROM {approval_table}
+                WHERE {key_column} IN (
+                  SELECT id FROM {request_table}
+                  WHERE status = :status
+                    AND created_by_user_id IS NOT NULL
+                )
+                  AND user_id = (
+                    SELECT r.created_by_user_id
+                    FROM {request_table} r
+                    WHERE r.id = {approval_table}.{key_column}
+                  )
+                """
+            ),
+            {"status": status},
+        )
+
+        # 为所有在途申请补齐普通审批人快照（仅启用中的非 admin 项目成员）。
+        db.session.execute(
+            text(
+                f"""
+                INSERT OR IGNORE INTO approval_request_voters
+                  (request_type, request_id, user_id, created_at)
+                SELECT :request_type, r.id, pm.user_id, CURRENT_TIMESTAMP
+                FROM {request_table} r
+                JOIN project_members pm ON pm.project_id = r.project_id
+                JOIN users u ON u.id = pm.user_id
+                WHERE r.status = :status
+                  AND u.is_active = 1
+                  AND u.role <> 'admin'
+                """
+            ),
+            {"request_type": request_type, "status": status},
+        )
+
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -1286,6 +1452,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0006", "隐藏项目关联并迁移旧父子关系", _migration_0006_hidden_project_links),
     ("0007", "同步已付款流水修改后的实付金额", _migration_0007_sync_edited_paid_amounts),
     ("0008", "项目生命周期：完工待清算、提前终止与最终关闭", _migration_0008_project_lifecycle),
+    (
+        "0009",
+        "审批流程：普通成员全员同意快照 + 负责人/管理员独立管理审核",
+        _migration_0009_approval_flow,
+    ),
 ]
 
 
