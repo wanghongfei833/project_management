@@ -548,6 +548,14 @@ def project_detail(project_id: int):
     query_pid_filter = Transaction.project_id == p.id
     fund_project_ids = {int(p.id)}
     ensure_project_fund_pool(p, commit=True)
+    can_manage_outsourcing = can_pay_for_project(int(p.id))
+    outsourcing_summary = (
+        project_outsourcing_summary(
+            int(p.id), include_available_expenses=False
+        )
+        if can_manage_outsourcing
+        else None
+    )
     approval_user_names = {
         int(user_id): username
         for user_id, username in db.session.query(User.id, User.username).all()
@@ -941,10 +949,15 @@ def project_detail(project_id: int):
     dividend_form = ProjectDividendForm()
     dividend_form.recipient_key.choices = [("", "（请选择）")] + member_options + name_options
 
+    activity_logs_query = ProjectActivityLog.query.options(
+        joinedload(ProjectActivityLog.actor)
+    ).filter(ProjectActivityLog.project_id == p.id)
+    if not can_manage_outsourcing:
+        activity_logs_query = activity_logs_query.filter(
+            ~ProjectActivityLog.action.like("outsourcing.%")
+        )
     activity_logs = (
-        ProjectActivityLog.query.options(joinedload(ProjectActivityLog.actor))
-        .filter(ProjectActivityLog.project_id == p.id)
-        .order_by(ProjectActivityLog.created_at.desc())
+        activity_logs_query.order_by(ProjectActivityLog.created_at.desc())
         .limit(200)
         .all()
     )
@@ -1067,6 +1080,8 @@ def project_detail(project_id: int):
         pool_balance_cents=int(fund_balances.pool_cents),
         available_fund_cents=int(fund_balances.total_cents),
         can_manage_fund_pool=can_pay_for_project(int(p.id)),
+        can_manage_outsourcing=can_manage_outsourcing,
+        outsourcing_summary=outsourcing_summary,
         fund_account_label=fund_account_label,
         is_admin=is_admin(),
     )

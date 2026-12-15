@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑外包项' if item else '新增外包项' }} - {{ project.name }}{% endblock %}
+{% block content %}
+  <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+    <div>
+      <div class="small text-muted mb-1">
+        <a class="text-decoration-none"
+           href="{{ url_for('main.project_outsourcing_page', project_id=project.id) }}">
+          <i class="bi bi-arrow-left me-1"></i>外包账务
+        </a>
+      </div>
+      <h1 class="h4 mb-1">{{ '编辑外包项' if item else '新增外包项' }}</h1>
+      <div class="text-muted small">项目：{{ project.name }}</div>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary"
+       href="{{ url_for('main.project_outsourcing_page', project_id=project.id) }}">返回外包账务</a>
+  </div>
+
+  <form method="post" class="card shadow-sm">
+    <div class="card-body">
+      {{ form.hidden_tag() }}
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label">{{ form.title.label.text }} <span class="text-danger">*</span></label>
+          {{ form.title(class="form-control", placeholder="例如：小程序前端开发、数据标注") }}
+          {% for error in form.title.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">{{ form.vendor_name.label.text }} <span class="text-danger">*</span></label>
+          {{ form.vendor_name(class="form-control") }}
+          {% for error in form.vendor_name.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label">{{ form.linked_child_project_id.label.text }}</label>
+          {{ form.linked_child_project_id(class="form-select", id="outsourcing_child") }}
+          {% for error in form.linked_child_project_id.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+          <div class="form-text">
+            关联子项目后，外包合同金额会实时读取该子项目的合同金额和应收追加，不写死。
+            子项目侧不会看到本外包项或父项目。
+          </div>
+        </div>
+
+        <div class="col-md-6" id="contract_amount_wrap">
+          <label class="form-label">{{ form.contract_amount_yuan.label.text }}</label>
+          {{ form.contract_amount_yuan(class="form-control", placeholder="不关联子项目时必填") }}
+          {% for error in form.contract_amount_yuan.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+          <div class="form-text">例如合同约定外包总价 30,000 元。</div>
+        </div>
+
+        <div class="col-12 d-none" id="linked_contract_tip">
+          <div class="alert alert-info py-2 mb-0 small">
+            <i class="bi bi-diagram-3 me-1"></i>
+            当前已选择关联子项目：外包合同金额将由子项目当前合同金额动态计算；如需人工填写固定金额，请选择“不关联子项目”。
+          </div>
+        </div>
+
+        <div class="col-md-4">
+          <label class="form-label">{{ form.status.label.text }}</label>
+          {{ form.status(class="form-select") }}
+          {% for error in form.status.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+          <div class="form-text">仍有未转出金额时，不能标记为已完成。</div>
+        </div>
+
+        <div class="col-12">
+          <label class="form-label">{{ form.note.label.text }}</label>
+          {{ form.note(class="form-control", rows="3", placeholder="记录外包范围、约定或其他说明") }}
+          {% for error in form.note.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
+        </div>
+      </div>
+
+      <div class="mt-4 d-flex gap-2">
+        <button class="btn btn-primary" type="submit">{{ '保存修改' if item else '创建外包项' }}</button>
+        <a class="btn btn-outline-secondary"
+           href="{% if item %}{{ url_for('main.project_outsourcing_page', project_id=project.id, _anchor='outsourcing-' ~ item.id) }}{% else %}{{ url_for('main.project_outsourcing_page', project_id=project.id) }}{% endif %}">
+          取消
+        </a>
+      </div>
+    </div>
+  </form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var childEl = document.getElementById('outsourcing_child');
+    var amountWrap = document.getElementById('contract_amount_wrap');
+    var amountInput = document.getElementById('contract_amount_yuan');
+    var tip = document.getElementById('linked_contract_tip');
+    if (!childEl || !amountWrap || !tip) return;
+
+    function syncLinkedChild() {
+      var linked = childEl.value && childEl.value !== '0';
+      amountWrap.classList.toggle('d-none', linked);
+      if (amountInput) amountInput.disabled = linked;
+      tip.classList.toggle('d-none', !linked);
+    }
+
+    childEl.addEventListener('change', syncLinkedChild);
+    syncLinkedChild();
+  })();
+</script>
+{% endblock %}

@@ -159,6 +159,7 @@ CP_EXPENSE_MEMBER = "项目人员"
 CP_EXPENSE_REIMBURSE = "报销款"
 CP_EXPENSE_BROKER = "中介费"
 CP_EXPENSE_SUPPLIER = "供应商"
+CP_EXPENSE_OUTSOURCING = "外包款"
 CP_EXPENSE_REFUND = "业主退款"
 CP_EXPENSE_OTHER = "其他"
 
@@ -172,6 +173,7 @@ EXPENSE_CP_CHOICES = [
     (CP_EXPENSE_REIMBURSE, "报销款"),
     (CP_EXPENSE_BROKER, "中介费"),
     (CP_EXPENSE_SUPPLIER, "供应商"),
+    (CP_EXPENSE_OUTSOURCING, "外包款"),
     (CP_EXPENSE_REFUND, "业主退款"),
     (CP_EXPENSE_OTHER, "其他"),
 ]
@@ -222,6 +224,42 @@ class TransactionEditForm(FlaskForm):
     )
     counterparty = SelectField("对方", coerce=str, validators=[DataRequired()], choices=[], validate_choice=False)
     recipient_user_id = SelectField("项目人员", coerce=int, validators=[Optional()], choices=[], validate_choice=False)
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class ProjectOutsourcingForm(FlaskForm):
+    title = StringField(
+        "外包内容",
+        validators=[DataRequired(), Length(min=1, max=256)],
+    )
+    vendor_name = StringField(
+        "外包方",
+        validators=[DataRequired(), Length(min=1, max=256)],
+        render_kw={"placeholder": "外包个人或公司名称"},
+    )
+    linked_child_project_id = SelectField(
+        "关联子项目（可选）",
+        coerce=int,
+        default=0,
+        choices=[],
+        validate_choice=False,
+    )
+    contract_amount_yuan = CommaDecimalField(
+        "外包合同金额（元）",
+        places=2,
+        rounding=None,
+        validators=[Optional(), NumberRange(min=0.01)],
+    )
+    status = SelectField(
+        "状态",
+        choices=[
+            ("active", "进行中"),
+            ("completed", "已完成"),
+            ("cancelled", "已取消"),
+        ],
+        default="active",
+        validators=[DataRequired()],
+    )
     note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
 
 

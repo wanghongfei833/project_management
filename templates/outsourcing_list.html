@@ -1,0 +1,381 @@
+{% extends "base.html" %}
+{% block title %}外包账务 - {{ project.name }}{% endblock %}
+{% block content %}
+<style>
+  .outsourcing-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .8rem;
+  }
+  .outsourcing-summary-card {
+    padding: .9rem 1rem;
+    border: 1px solid #e2e8ef;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 3px 12px rgba(23, 32, 51, .04);
+  }
+  .outsourcing-summary-card .label {
+    color: #768291;
+    font-size: .72rem;
+    font-weight: 650;
+  }
+  .outsourcing-summary-card .value {
+    margin-top: .25rem;
+    color: #213142;
+    font-size: 1.15rem;
+    font-weight: 750;
+  }
+  .outsourcing-card {
+    overflow: hidden;
+    margin-bottom: 1rem;
+    border: 1px solid #e2e8ef;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 4px 16px rgba(23, 32, 51, .045);
+  }
+  .outsourcing-card:target {
+    border-color: #7ea8c7;
+    box-shadow: 0 0 0 3px rgba(47, 111, 159, .16);
+  }
+  .outsourcing-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding: .95rem 1rem;
+    border-bottom: 1px solid #e9edf2;
+    background: #fafcfd;
+  }
+  .outsourcing-title {
+    color: #223244;
+    font-size: .98rem;
+    font-weight: 750;
+  }
+  .outsourcing-vendor {
+    margin-top: .2rem;
+    color: #758190;
+    font-size: .75rem;
+  }
+  .outsourcing-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: .16rem .44rem;
+    border-radius: 999px;
+    font-size: .68rem;
+    font-weight: 650;
+  }
+  .outsourcing-badge.green { color: #087a43; background: #e1f4e9; }
+  .outsourcing-badge.blue { color: #1d5f8e; background: #e6f1f9; }
+  .outsourcing-badge.amber { color: #946000; background: #fff1d5; }
+  .outsourcing-badge.gray { color: #65717f; background: #edf0f3; }
+  .outsourcing-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .7rem;
+    padding: 1rem;
+  }
+  .outsourcing-metric {
+    padding: .7rem .8rem;
+    border: 1px solid #e8edf2;
+    border-radius: 10px;
+    background: #fbfcfd;
+  }
+  .outsourcing-metric .label {
+    color: #7a8694;
+    font-size: .68rem;
+    font-weight: 600;
+  }
+  .outsourcing-metric .value {
+    margin-top: .2rem;
+    color: #263647;
+    font-size: .95rem;
+    font-weight: 750;
+  }
+  .outsourcing-progress-wrap {
+    padding: 0 1rem .85rem;
+  }
+  .outsourcing-progress-head {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: .28rem;
+    color: #768291;
+    font-size: .72rem;
+  }
+  .outsourcing-progress {
+    height: 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #e8edf2;
+  }
+  .outsourcing-progress span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #3b78a6, #2c8a60);
+  }
+  .outsourcing-subsection {
+    padding: 1rem;
+    border-top: 1px solid #edf0f4;
+  }
+  .outsourcing-subsection-title {
+    margin-bottom: .6rem;
+    color: #4e5d6d;
+    font-size: .8rem;
+    font-weight: 700;
+  }
+  .outsourcing-link-form {
+    display: flex;
+    align-items: flex-end;
+    gap: .55rem;
+    flex-wrap: wrap;
+    margin-top: .75rem;
+    padding: .7rem;
+    border: 1px dashed #d6dee7;
+    border-radius: 10px;
+    background: #f8fafc;
+  }
+  .outsourcing-link-form .form-select { min-width: 300px; flex: 1; }
+  @media (max-width: 991.98px) {
+    .outsourcing-summary-grid,
+    .outsourcing-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 575.98px) {
+    .outsourcing-summary-grid,
+    .outsourcing-metrics { grid-template-columns: 1fr; }
+  }
+</style>
+
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">
+      <a class="text-decoration-none" href="{{ url_for('main.project_detail', project_id=project.id) }}">
+        <i class="bi bi-arrow-left me-1"></i>{{ project.name }}
+      </a>
+    </div>
+    <h1 class="h4 mb-1"><i class="bi bi-box-seam me-1"></i>外包账务</h1>
+    <div class="text-muted small">
+      统计外包合同额、实际已转出和尚未转出；每次转款都关联真实支出流水。
+    </div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-secondary"
+       href="{{ url_for('main.project_detail', project_id=project.id) }}">返回项目</a>
+    {% if project.status != 'closed' %}
+      <a class="btn btn-sm btn-primary"
+         href="{{ url_for('main.project_outsourcing_new', project_id=project.id) }}">
+        <i class="bi bi-plus-lg me-1"></i>新增外包项
+      </a>
+    {% endif %}
+  </div>
+</div>
+
+{% if project.status == 'closed' %}
+  <div class="alert alert-secondary py-2 small">
+    <i class="bi bi-lock me-1"></i>项目已完成清算关闭，外包账务为只读状态。
+  </div>
+{% endif %}
+
+{% if summary %}
+  <div class="outsourcing-summary-grid mb-3">
+    <div class="outsourcing-summary-card">
+      <div class="label">外包合同总额</div>
+      <div class="value">¥ {{ summary.total_contract_cents|money }}</div>
+    </div>
+    <div class="outsourcing-summary-card">
+      <div class="label">已实际转出</div>
+      <div class="value text-success">¥ {{ summary.total_transferred_cents|money }}</div>
+    </div>
+    <div class="outsourcing-summary-card">
+      <div class="label">尚未转出</div>
+      <div class="value {% if summary.total_outstanding_cents > 0 %}text-danger{% else %}text-success{% endif %}">
+        ¥ {{ summary.total_outstanding_cents|money }}
+      </div>
+    </div>
+    <div class="outsourcing-summary-card">
+      <div class="label">流程中待付款（审批中/待打款）</div>
+      <div class="value text-primary">¥ {{ summary.total_pending_cents|money }}</div>
+    </div>
+  </div>
+
+  {% if summary.total_overpaid_cents > 0 %}
+    <div class="alert alert-danger py-2">
+      <i class="bi bi-exclamation-triangle me-1"></i>
+      当前外包项累计超付 <strong>¥ {{ summary.total_overpaid_cents|money }}</strong>，请核对合同金额和实际转款。
+    </div>
+  {% endif %}
+
+  {% if summary.items %}
+    {% for item in summary.items %}
+      <section class="outsourcing-card" id="outsourcing-{{ item.item.id }}">
+        <div class="outsourcing-card-head">
+          <div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <div class="outsourcing-title">{{ item.item.title }}</div>
+              <span class="outsourcing-badge {% if item.item.status == 'active' %}blue{% elif item.item.status == 'completed' %}green{% else %}gray{% endif %}">
+                {{ item.status_label }}
+              </span>
+              {% if item.contract_is_dynamic %}
+                <span class="outsourcing-badge amber">合同额动态取自子项目</span>
+              {% endif %}
+            </div>
+            <div class="outsourcing-vendor">
+              外包方：<strong>{{ item.item.vendor_name }}</strong>
+              {% if item.contract_is_dynamic and item.item.linked_child_project %}
+                · 关联子项目：{{ item.item.linked_child_project.name }}
+              {% endif %}
+              {% if item.item.note %} · {{ item.item.note }}{% endif %}
+            </div>
+          </div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            {% if project.status != 'closed' and item.item.status == 'active' %}
+              <a class="btn btn-sm btn-success"
+                 href="{{ url_for('main.project_outsourcing_pay', project_id=project.id, outsourcing_id=item.item.id) }}">
+                <i class="bi bi-send me-1"></i>发起转款
+              </a>
+            {% endif %}
+            {% if project.status != 'closed' %}
+              <a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('main.project_outsourcing_edit', project_id=project.id, outsourcing_id=item.item.id) }}">
+                编辑
+              </a>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="outsourcing-metrics">
+          <div class="outsourcing-metric">
+            <div class="label">外包合同金额</div>
+            <div class="value">¥ {{ item.contract_cents|money }}</div>
+          </div>
+          <div class="outsourcing-metric">
+            <div class="label">已转出</div>
+            <div class="value text-success">¥ {{ item.transferred_cents|money }}</div>
+          </div>
+          <div class="outsourcing-metric">
+            <div class="label">{% if item.overpaid_cents > 0 %}超付金额{% else %}尚未转出{% endif %}</div>
+            <div class="value {% if item.overpaid_cents > 0 %}text-danger{% else %}text-warning-emphasis{% endif %}">
+              ¥ {{ (item.overpaid_cents if item.overpaid_cents > 0 else item.outstanding_cents)|money }}
+            </div>
+          </div>
+          <div class="outsourcing-metric">
+            <div class="label">流程中待付款</div>
+            <div class="value text-primary">¥ {{ item.pending_cents|money }}</div>
+          </div>
+        </div>
+
+        <div class="outsourcing-progress-wrap">
+          <div class="outsourcing-progress-head">
+            <span>转出进度</span>
+            <strong>{{ item.progress_pct }}%</strong>
+          </div>
+          <div class="outsourcing-progress">
+            <span style="width: {{ item.progress_pct }}%;"></span>
+          </div>
+        </div>
+
+        <div class="outsourcing-subsection">
+          <div class="outsourcing-subsection-title">转款与关联支出（{{ item.payments|length }}）</div>
+          {% if item.payments %}
+            <div class="table-responsive">
+              <table class="table data-table align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th>流水</th>
+                    <th class="text-end">金额</th>
+                    <th>状态</th>
+                    <th>付款账户/方式</th>
+                    <th>摘要</th>
+                    <th class="text-end">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in item.payments %}
+                    <tr>
+                      <td class="text-nowrap">{{ row.transaction.occur_date }}</td>
+                      <td class="text-nowrap">#{{ row.transaction.id }}</td>
+                      <td class="text-end text-nowrap">
+                        <strong>¥ {{ row.display_cents|money }}</strong>
+                        {% if row.is_counted and row.paid_cents != row.requested_cents %}
+                          <div class="small text-muted">申请 ¥{{ row.requested_cents|money }}</div>
+                        {% endif %}
+                      </td>
+                      <td>
+                        <span class="outsourcing-badge {{ row.status_class }}">{{ row.status_label }}</span>
+                      </td>
+                      <td class="small text-muted">
+                        {{ fund_account_label(row.transaction.fund_account) }}
+                        {% if row.transaction.payment_method %} · {{ row.transaction.payment_method }}{% endif %}
+                      </td>
+                      <td class="small text-muted text-truncate" style="max-width:260px;" title="{{ row.transaction.note or '' }}">
+                        {{ row.transaction.counterparty or '—' }}{% if row.transaction.note %} · {{ row.transaction.note }}{% endif %}
+                      </td>
+                      <td class="text-end">
+                        {% if project.status != 'closed' %}
+                          <form method="post"
+                                action="{{ url_for('main.project_outsourcing_unlink_expense', project_id=project.id, outsourcing_id=item.item.id, payment_id=row.payment.id) }}"
+                                onsubmit="return confirm('确认解除关联？原支出流水会保留，但不再计入该外包项。');">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button class="btn btn-sm btn-outline-secondary py-0" type="submit">解除关联</button>
+                          </form>
+                        {% else %}
+                          <span class="text-muted small">只读</span>
+                        {% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <div class="text-muted small">还没有转款或关联支出。</div>
+          {% endif %}
+
+          {% if project.status != 'closed' and item.item.status != 'cancelled' %}
+            <form method="post"
+                  action="{{ url_for('main.project_outsourcing_link_expense', project_id=project.id, outsourcing_id=item.item.id) }}"
+                  class="outsourcing-link-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <div class="flex-grow-1">
+                <label class="form-label small text-muted mb-1">关联已有支出</label>
+                <select class="form-select form-select-sm" name="transaction_id" required
+                        {% if not summary.available_expenses %}disabled{% endif %}>
+                  <option value="">请选择已批准、未作废的支出流水</option>
+                  {% for tx in summary.available_expenses %}
+                    <option value="{{ tx.id }}">
+                      {{ tx.occur_date }} · ¥{{ tx.amount_cents|money }} · {{ tx.counterparty or '无对方' }} · #{{ tx.id }}
+                      {% if tx.note %} · {{ tx.note[:36] }}{% endif %}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+              <button class="btn btn-sm btn-outline-primary" type="submit"
+                      {% if not summary.available_expenses %}disabled{% endif %}>
+                关联到本外包项
+              </button>
+              {% if not summary.available_expenses %}
+                <span class="small text-muted">暂无可关联的已批准支出</span>
+              {% endif %}
+            </form>
+          {% endif %}
+        </div>
+      </section>
+    {% endfor %}
+  {% else %}
+    <div class="card shadow-sm">
+      <div class="card-body text-center py-5">
+        <div class="mb-2 text-muted"><i class="bi bi-box-seam fs-2"></i></div>
+        <div class="fw-semibold mb-1">当前项目还没有外包项</div>
+        <div class="small text-muted mb-3">添加外包项后，可以清楚看到合同金额、已转出和尚未转出。</div>
+        {% if project.status != 'closed' %}
+          <a class="btn btn-primary btn-sm"
+             href="{{ url_for('main.project_outsourcing_new', project_id=project.id) }}">
+            <i class="bi bi-plus-lg me-1"></i>新增第一个外包项
+          </a>
+        {% endif %}
+      </div>
+    </div>
+  {% endif %}
+{% endif %}
+{% endblock %}

@@ -1443,6 +1443,76 @@ def _migration_0009_approval_flow() -> None:
     db.session.commit()
 
 
+def _migration_0010_outsourcing_ledger() -> None:
+    """项目外包项与真实支出流水的关联台账。"""
+    if not _table_exists("project_outsourcing_items"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE project_outsourcing_items (
+                  id INTEGER PRIMARY KEY,
+                  project_id INTEGER NOT NULL,
+                  title VARCHAR(256) NOT NULL,
+                  vendor_name VARCHAR(256) NOT NULL,
+                  linked_child_project_id INTEGER,
+                  contract_amount_cents BIGINT NOT NULL DEFAULT 0,
+                  status VARCHAR(16) NOT NULL DEFAULT 'active',
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  updated_at DATETIME NOT NULL,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                  FOREIGN KEY(linked_child_project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+        for index_name, column in (
+            ("ix_project_outsourcing_items_project_id", "project_id"),
+            ("ix_project_outsourcing_items_linked_child_project_id", "linked_child_project_id"),
+            ("ix_project_outsourcing_items_status", "status"),
+        ):
+            db.session.execute(
+                text(
+                    f"CREATE INDEX {index_name} "
+                    f"ON project_outsourcing_items ({column})"
+                )
+            )
+
+    if not _table_exists("project_outsourcing_payments"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE project_outsourcing_payments (
+                  id INTEGER PRIMARY KEY,
+                  outsourcing_id INTEGER NOT NULL,
+                  project_id INTEGER NOT NULL,
+                  transaction_id INTEGER NOT NULL UNIQUE,
+                  linked_by_user_id INTEGER,
+                  linked_at DATETIME NOT NULL,
+                  FOREIGN KEY(outsourcing_id) REFERENCES project_outsourcing_items(id) ON DELETE CASCADE,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                  FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+                  FOREIGN KEY(linked_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+        for index_name, column in (
+            ("ix_project_outsourcing_payments_outsourcing_id", "outsourcing_id"),
+            ("ix_project_outsourcing_payments_project_id", "project_id"),
+            ("ix_project_outsourcing_payments_transaction_id", "transaction_id"),
+        ):
+            db.session.execute(
+                text(
+                    f"CREATE INDEX {index_name} "
+                    f"ON project_outsourcing_payments ({column})"
+                )
+            )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -1456,6 +1526,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0009",
         "审批流程：普通成员全员同意快照 + 负责人/管理员独立管理审核",
         _migration_0009_approval_flow,
+    ),
+    (
+        "0010",
+        "项目外包账务：外包项与转款流水关联",
+        _migration_0010_outsourcing_ledger,
     ),
 ]
 

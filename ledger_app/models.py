@@ -840,6 +840,96 @@ class ProjectSubcontractSettlement(db.Model):
     created_by = db.relationship("User", foreign_keys=[created_by_user_id])
 
 
+class ProjectOutsourcingItem(db.Model):
+    """项目外包项：约定外包内容、外包方和合同金额。"""
+
+    __tablename__ = "project_outsourcing_items"
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title = db.Column(db.String(256), nullable=False)
+    vendor_name = db.Column(db.String(256), nullable=False)
+    linked_child_project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # 手工外包项使用该金额；关联子项目时实时读取子项目合同金额。
+    contract_amount_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    status = db.Column(
+        db.String(16), nullable=False, default="active", index=True
+    )  # active / completed / cancelled
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    project = db.relationship("Project", foreign_keys=[project_id])
+    linked_child_project = db.relationship(
+        "Project", foreign_keys=[linked_child_project_id]
+    )
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+    payments = db.relationship(
+        "ProjectOutsourcingPayment",
+        back_populates="outsourcing",
+        cascade="all, delete-orphan",
+    )
+
+
+class ProjectOutsourcingPayment(db.Model):
+    """外包项与项目真实支出流水的关联。
+
+    转款金额、审批、打款状态和凭证全部以关联的 Transaction 为准，
+    这里只保存归集关系，避免形成第二套资金账。
+    """
+
+    __tablename__ = "project_outsourcing_payments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    outsourcing_id = db.Column(
+        db.Integer,
+        db.ForeignKey("project_outsourcing_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    transaction_id = db.Column(
+        db.Integer,
+        db.ForeignKey("transactions.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    linked_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    linked_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    outsourcing = db.relationship(
+        "ProjectOutsourcingItem", back_populates="payments"
+    )
+    project = db.relationship("Project", foreign_keys=[project_id])
+    transaction = db.relationship("Transaction")
+    linked_by = db.relationship("User", foreign_keys=[linked_by_user_id])
+
+
 class TransactionEditApproval(db.Model):
     __tablename__ = "transaction_edit_approvals"
 

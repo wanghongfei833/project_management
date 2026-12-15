@@ -130,6 +130,7 @@ def project_closure_check(project: Project) -> ProjectClosureCheck:
     )
     from ..project_finance import build_project_finance, expense_cash_expr
     from .fund_pool import project_fund_balances
+    from .outsourcing import project_outsourcing_summary
     from .subcontracts import project_link_summary
 
     check = ProjectClosureCheck()
@@ -225,6 +226,15 @@ def project_closure_check(project: Project) -> ProjectClosureCheck:
     if check.unsettled_receivable_cents > 0:
         check.warnings.append(
             f"仍有未收应收 ¥{format_cents(check.unsettled_receivable_cents)}，关闭后将按最终清算处理"
+        )
+
+    outsourcing = project_outsourcing_summary(
+        pid, include_available_expenses=False
+    )
+    if outsourcing and outsourcing.total_outstanding_cents > 0:
+        check.warnings.append(
+            f"还有外包款 ¥{format_cents(outsourcing.total_outstanding_cents)} "
+            f"尚未转出（{outsourcing.unpaid_count} 个外包项）"
         )
 
     if project.can_dividend:

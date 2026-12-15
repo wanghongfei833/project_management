@@ -41,6 +41,7 @@ from ..forms import (
     CP_EXPENSE_BROKER,
     CP_EXPENSE_MEMBER,
     CP_EXPENSE_OTHER,
+    CP_EXPENSE_OUTSOURCING,
     CP_EXPENSE_REFUND,
     CP_EXPENSE_REIMBURSE,
     CP_EXPENSE_SUPPLIER,
@@ -55,6 +56,7 @@ from ..forms import (
     ProjectDividendForm,
     ProjectEndDateChangeForm,
     ProjectForm,
+    ProjectOutsourcingForm,
     ProjectUpdateForm,
     TransactionEditForm,
     TransactionForm,
@@ -77,6 +79,8 @@ from ..models import (
     ProjectDeleteRequest,
     ProjectLogRule,
     ProjectLink,
+    ProjectOutsourcingItem,
+    ProjectOutsourcingPayment,
     ProjectDividendDistribution,
     ProjectDividendRecipient,
     ProjectEndApproval,
@@ -130,6 +134,7 @@ from ..services.money import *  # noqa: F401,F403
 from ..services.attachments import *  # noqa: F401,F403
 from ..services.fund_pool import *  # noqa: F401,F403
 from ..services.subcontracts import *  # noqa: F401,F403
+from ..services.outsourcing import *  # noqa: F401,F403
 
 # 蓝图对象：所有路由都注册在名为 main 的蓝图里，url_for('main.xxx') 保持不变
 from . import bp  # noqa: E402,F401

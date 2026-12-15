@@ -1,7 +1,11 @@
 """transactions.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
 from ._common import *  # noqa: F401,F403
 
-from ..services.payments import PAYMENT_APPROVED, PAYMENT_PENDING
+from ..services.payments import (
+    PAYMENT_APPROVED,
+    PAYMENT_PENDING,
+    can_pay_for_project,
+)
 
 
 def _sync_paid_amount_after_edit(tx: Transaction) -> None:
@@ -171,36 +175,129 @@ def transactions_list():
 @login_required
 def transactions_new():
     form = TransactionForm()
+    outsourcing_id = request.values.get("outsourcing_id", type=int)
+    outsourcing_item = (
+        db.session.get(ProjectOutsourcingItem, int(outsourcing_id))
+        if outsourcing_id
+        else None
+    )
+    if outsourcing_id and outsourcing_item is None:
+        flash("外包项不存在", "warning")
+        return redirect(url_for("main.projects_list"))
+
     projects = _accessible_projects_query().filter(Project.status != "closed").order_by(Project.name.asc()).all()
+    allowed_ids = {int(p.id) for p in projects}
+    if outsourcing_item is not None:
+        outsourcing_project = db.session.get(
+            Project, int(outsourcing_item.project_id)
+        )
+        if not can_pay_for_project(int(outsourcing_item.project_id)):
+            flash("只有项目负责人、管理员或财务可以发起外包转款", "danger")
+            return redirect(url_for("main.projects_list"))
+        if (
+            outsourcing_project is None
+            or outsourcing_project.status == "closed"
+            or outsourcing_item.status != "active"
+        ):
+            flash(
+                "该外包项当前不可发起转款：需要项目未关闭且外包项处于进行中",
+                "warning",
+            )
+            return redirect(
+                url_for(
+                    "main.project_outsourcing_page",
+                    project_id=int(outsourcing_item.project_id),
+                    _anchor=f"outsourcing-{outsourcing_item.id}",
+                )
+            )
+        if int(outsourcing_project.id) not in allowed_ids:
+            projects.append(outsourcing_project)
+            allowed_ids.add(int(outsourcing_project.id))
+
     if not projects:
         flash("暂无可登记流水的项目：请先加入某项目或由管理员创建项目。", "warning")
         return redirect(url_for("main.projects_list"))
     form.project_id.choices = [(p.id, p.name) for p in projects]
-    allowed_ids = {int(p.id) for p in projects}
     default_pid = request.args.get("project_id", type=int)
+    if outsourcing_item is not None:
+        default_pid = int(outsourcing_item.project_id)
     if request.method == "GET":
-        if default_pid and default_pid in allowed_ids:
+        if outsourcing_item is not None:
+            form.project_id.data = int(outsourcing_item.project_id)
+        elif default_pid and default_pid in allowed_ids:
             form.project_id.data = int(default_pid)
         else:
             form.project_id.data = int(projects[0].id)
     sel_pid = form.project_id.data or default_pid or (projects[0].id if projects else None)
     _set_counterparty_choices(form, sel_pid)
+    if request.method == "GET" and outsourcing_item is not None:
+        form.type.data = TransactionType.EXPENSE.value
+        form.fund_account.data = FundAccount.PUBLIC.value
+        form.counterparty.data = CP_EXPENSE_OUTSOURCING
+        form.settled.data = False
+        form.note.data = (
+            f"外包转款：{outsourcing_item.title}"
+            f"（{outsourcing_item.vendor_name}）"
+        )
+
+    outsourcing_summary = (
+        summarize_outsourcing_item(outsourcing_item)
+        if outsourcing_item is not None
+        else None
+    )
+    return_url = (
+        url_for(
+            "main.project_outsourcing_page",
+            project_id=int(outsourcing_item.project_id),
+            _anchor=f"outsourcing-{outsourcing_item.id}",
+        )
+        if outsourcing_item is not None
+        else url_for("main.dashboard")
+    )
+
+    def _render_form():
+        return render_template(
+            "transaction_form.html",
+            form=form,
+            is_admin=is_admin(),
+            outsourcing_item=outsourcing_item,
+            outsourcing_summary=outsourcing_summary,
+            outsourcing_counterparty=CP_EXPENSE_OUTSOURCING,
+            return_url=return_url,
+        )
+
     if form.validate_on_submit():
-        pid = int(form.project_id.data)
-        if pid not in allowed_ids:
-            flash("所选项目不在你的可访问范围内。", "danger")
-            return render_template("transaction_form.html", form=form, is_admin=is_admin())
-        if not is_admin() and not _is_project_member(pid, current_user.id):
-            flash("你不是该项目成员，不能在该项目下登记流水。", "danger")
-            return render_template("transaction_form.html", form=form, is_admin=is_admin())
+        if outsourcing_item is not None:
+            if (
+                form.type.data != TransactionType.EXPENSE.value
+                or int(form.project_id.data or 0)
+                != int(outsourcing_item.project_id)
+            ):
+                flash("外包转款必须是当前项目的支出流水", "danger")
+                return _render_form()
+            pid = int(outsourcing_item.project_id)
+            tx_type = TransactionType.EXPENSE.value
+            counterparty = CP_EXPENSE_OUTSOURCING
+        else:
+            pid = int(form.project_id.data)
+            if pid not in allowed_ids:
+                flash("所选项目不在你的可访问范围内。", "danger")
+                return _render_form()
+            if not is_admin() and not _is_project_member(pid, current_user.id):
+                flash("你不是该项目成员，不能在该项目下登记流水。", "danger")
+                return _render_form()
+            tx_type = form.type.data
+            counterparty = form.counterparty.data or None
+
         p = db.session.get(Project, pid)
-        if not _check_project_not_ended(p):
-            return render_template("transaction_form.html", form=form, is_admin=is_admin())
-        if not db.session.get(Project, pid):
+        if not p:
             flash("所选项目不存在", "warning")
-            return render_template("transaction_form.html", form=form, is_admin=is_admin())
+            return _render_form()
+        if not _check_project_not_ended(p):
+            return _render_form()
+
         # 所有支出都必须经过：项目审批 → 财务打款 → 上传回单闭环。
-        is_workflow_expense = form.type.data == TransactionType.EXPENSE.value
+        is_workflow_expense = tx_type == TransactionType.EXPENSE.value
         # 任何账号发起的事项都先进入待审批，不自动记发起人同意。
         tx_status = "pending"
         if is_workflow_expense:
@@ -210,19 +307,25 @@ def transactions_new():
             tx_settled = bool(form.settled.data)
             payment_status = None
         recipient_uid = int(form.recipient_user_id.data or 0)
+        note_value = (form.note.data or "").strip()
+        if outsourcing_item is not None and not note_value:
+            note_value = (
+                f"外包转款：{outsourcing_item.title}"
+                f"（{outsourcing_item.vendor_name}）"
+            )
         tx = Transaction(
-            project_id=pid, status=tx_status, type=form.type.data,
+            project_id=pid, status=tx_status, type=tx_type,
             amount_cents=yuan_to_cents(form.amount_yuan.data),
             occur_date=form.occur_date.data, settled=tx_settled,
             fund_account=form.fund_account.data,
             payment_status=payment_status,
-            counterparty=form.counterparty.data or None,
+            counterparty=counterparty,
             recipient_user_id=(
                 recipient_uid
-                if form.counterparty.data == CP_EXPENSE_MEMBER and recipient_uid > 0
+                if counterparty == CP_EXPENSE_MEMBER and recipient_uid > 0
                 else None
             ),
-            note=form.note.data or None, created_by_user_id=current_user.id,
+            note=note_value or None, created_by_user_id=current_user.id,
         )
         db.session.add(tx)
         db.session.flush()
@@ -237,6 +340,15 @@ def transactions_new():
         db.session.add(creq)
         db.session.flush()
         ensure_request_voters(APPROVAL_TX_CREATE, creq)
+        if outsourcing_item is not None:
+            db.session.add(
+                ProjectOutsourcingPayment(
+                    outsourcing_id=int(outsourcing_item.id),
+                    project_id=pid,
+                    transaction_id=int(tx.id),
+                    linked_by_user_id=int(current_user.id),
+                )
+            )
         _log_project_activity(
             pid,
             "transaction.create_request",
@@ -246,16 +358,40 @@ def transactions_new():
             + (f"，附件 {added} 个" if added else ""),
             detail=f"request_id={creq.id}",
         )
+        if outsourcing_item is not None:
+            _log_project_activity(
+                pid,
+                "outsourcing.payment_request",
+                f"为外包项「{outsourcing_item.title}」发起转款申请 ¥{format_cents(int(tx.amount_cents))}",
+                detail=(
+                    f"outsourcing_id={outsourcing_item.id};"
+                    f"transaction_id={tx.id};request_id={creq.id}"
+                ),
+            )
         db.session.commit()
-        flash(
-            "已提交付款申请，待项目成员全部普通同意或负责人/管理员审核通过后，"
-            "进入财务打款。"
-            if is_workflow_expense
-            else "已提交新增流水申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。",
-            "success",
-        )
+        if outsourcing_item is not None:
+            flash(
+                "已提交外包转款申请；审批通过并完成财务打款后，才计入外包已转出。",
+                "success",
+            )
+        else:
+            flash(
+                "已提交付款申请，待项目成员全部普通同意或负责人/管理员审核通过后，"
+                "进入财务打款。"
+                if is_workflow_expense
+                else "已提交新增流水申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。",
+                "success",
+            )
+        if outsourcing_item is not None:
+            return redirect(
+                url_for(
+                    "main.project_outsourcing_page",
+                    project_id=pid,
+                    _anchor=f"outsourcing-{outsourcing_item.id}",
+                )
+            )
         return redirect(url_for("main.project_detail", project_id=pid))
-    return render_template("transaction_form.html", form=form, is_admin=is_admin())
+    return _render_form()
 
 
 @bp.route("/transactions/<int:transaction_id>/edit", methods=["GET", "POST"])
@@ -284,6 +420,9 @@ def transactions_edit(transaction_id: int):
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
     form = TransactionEditForm()
+    outsourcing_link = ProjectOutsourcingPayment.query.filter_by(
+        transaction_id=int(tx.id)
+    ).first()
     # 设置对方选项（含当前值，保证旧数据可编辑）
     _set_counterparty_choices(form, int(tx.project_id))
     old_cp = tx.counterparty or ""
@@ -306,6 +445,22 @@ def transactions_edit(transaction_id: int):
         form.note.data = tx.note or ""
 
     if form.validate_on_submit():
+        if (
+            outsourcing_link is not None
+            and form.type.data != TransactionType.EXPENSE.value
+        ):
+            flash(
+                "该流水已归集到外包项，不能修改为收入；如不再属于外包款，请先到外包账务中解除关联",
+                "danger",
+            )
+            return render_template(
+                "transaction_edit.html",
+                form=form,
+                transaction=tx,
+                project=p,
+                is_admin=is_admin(),
+                outsourcing_link=outsourcing_link,
+            )
         # 保护分红流水标记：编辑时自动保留 [DIVIDEND] 前缀
         raw_note = form.note.data or None
         if raw_note and (tx.note or "").startswith("[DIVIDEND]") and not raw_note.startswith("[DIVIDEND]"):
@@ -362,6 +517,7 @@ def transactions_edit(transaction_id: int):
         transaction=tx,
         project=p,
         is_admin=is_admin(),
+        outsourcing_link=outsourcing_link,
     )
 
 

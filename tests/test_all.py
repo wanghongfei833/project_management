@@ -44,11 +44,14 @@ from ledger_app.models import (
     ProjectLogRule, ProjectUpdate,
     FundAccount, FundTransfer, ProjectFundPool,
     ProjectLink,
+    ProjectOutsourcingItem,
+    ProjectOutsourcingPayment,
     SmsNotification, SmsNotificationProject,
 )
 from ledger_app.project_finance import build_project_finance
 from ledger_app.services.fund_pool import ensure_project_fund_pool, project_fund_balances
 from ledger_app.services.subcontracts import project_link_summary
+from ledger_app.services.outsourcing import project_outsourcing_summary
 from ledger_app.log_rules import (
     build_log_reminder_plans,
     local_day_utc_bounds,
@@ -3709,3 +3712,482 @@ class TestMultiMemberApprovalRules:
             follow_redirects=True,
         )
         assert Project.query.filter_by(id=pid).first() is None
+
+
+class TestOutsourcingLedger:
+    """外包账务：合同额、实际转出、未转出、历史支出关联和子项目动态合同。"""
+
+    @staticmethod
+    def _project(name, *, leader="wang", expected_cents=0):
+        seed = get_seed()
+        p = Project(
+            name=name,
+            expected_income_cents=expected_cents,
+            broker_fee_mode="percent",
+            broker_fee_direction="we_pay_separate",
+            referral_ratio=Decimal("0"),
+            status="open",
+            leader_user_id=seed["users"][leader],
+            planned_start_date=date(2026, 1, 1),
+            planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(p)
+        _db.session.flush()
+        for username in ("admin", "wang", "si", "hu"):
+            _db.session.add(
+                ProjectMember(
+                    project_id=p.id,
+                    user_id=seed["users"][username],
+                )
+            )
+        _db.session.commit()
+        return p
+
+    @staticmethod
+    def _settled_expense(project_id, amount_cents, note="历史外包转款"):
+        seed = get_seed()
+        tx = Transaction(
+            project_id=project_id,
+            status="active",
+            type="expense",
+            amount_cents=int(amount_cents),
+            occur_date=date.today(),
+            settled=True,
+            fund_account=FundAccount.PUBLIC.value,
+            payment_status="closed",
+            paid_amount_cents=int(amount_cents),
+            paid_at=_utcnow(),
+            paid_by_user_id=seed["users"]["admin"],
+            payment_method="银行转账",
+            closed_at=_utcnow(),
+            counterparty="供应商",
+            note=note,
+            created_by_user_id=seed["users"]["admin"],
+        )
+        _db.session.add(tx)
+        _db.session.commit()
+        return tx
+
+    @staticmethod
+    def _create_item(
+        client,
+        project_id,
+        *,
+        title="前端开发",
+        vendor="外包公司A",
+        amount="30000.00",
+        linked_child_project_id=0,
+    ):
+        return client.post(
+            f"/projects/{project_id}/outsourcing/new",
+            data={
+                "title": title,
+                "vendor_name": vendor,
+                "linked_child_project_id": linked_child_project_id,
+                "contract_amount_yuan": amount,
+                "status": "active",
+                "note": "外包测试",
+            },
+            follow_redirects=True,
+        )
+
+    def test_manual_outsourcing_flow_tracks_requested_and_actual_transfer(self, client):
+        p = self._project("ProjOutsourcingFlow")
+        login(client, "admin", "admin123!")
+        rv = self._create_item(client, p.id)
+        assert rv.status_code == 200
+
+        item = ProjectOutsourcingItem.query.filter_by(project_id=p.id).one()
+        assert item.contract_amount_cents == 3_000_000
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_contract_cents == 3_000_000
+        assert summary.total_transferred_cents == 0
+        assert summary.total_outstanding_cents == 3_000_000
+
+        project_html = client.get(f"/projects/{p.id}").get_data(as_text=True)
+        assert "外包账务" in project_html
+        assert "还差未转出" in project_html
+        assert "30,000.00" in project_html
+        assert client.get(
+            f"/projects/{p.id}/outsourcing/new"
+        ).status_code == 200
+        assert client.get(
+            f"/projects/{p.id}/outsourcing/{item.id}/edit"
+        ).status_code == 200
+
+        pay_rv = client.get(
+            f"/projects/{p.id}/outsourcing/{item.id}/pay",
+            follow_redirects=False,
+        )
+        assert pay_rv.status_code in (301, 302, 303)
+        assert f"outsourcing_id={item.id}" in pay_rv.headers["Location"]
+        payment_form = client.get(
+            f"/transactions/new?project_id={p.id}&outsourcing_id={item.id}"
+        )
+        assert payment_form.status_code == 200
+        payment_form_html = payment_form.get_data(as_text=True)
+        assert "发起外包转款" in payment_form_html
+        assert item.vendor_name in payment_form_html
+        assert "提交外包转款申请" in payment_form_html
+
+        client.post(
+            f"/transactions/new?project_id={p.id}&outsourcing_id={item.id}",
+            data={
+                "type": "expense",
+                "project_id": p.id,
+                "amount_yuan": "12000.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "外包款",
+                "recipient_user_id": 0,
+                "note": "首笔外包转款",
+            },
+            follow_redirects=True,
+        )
+        tx = (
+            Transaction.query.filter_by(project_id=p.id, type="expense")
+            .order_by(Transaction.id.desc())
+            .first()
+        )
+        assert tx is not None and tx.status == "pending"
+        assert tx.counterparty == "外包款"
+        link = ProjectOutsourcingPayment.query.filter_by(
+            transaction_id=tx.id
+        ).one()
+        assert link.outsourcing_id == item.id
+
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 0
+        assert summary.total_pending_cents == 1_200_000
+        assert summary.total_outstanding_cents == 3_000_000
+
+        # 审批通过但仍未打款：仍然是流程中待付款，不算已转出。
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 0
+        assert summary.total_pending_cents == 1_200_000
+
+        # 实际只打款 11000：必须按实付金额计入已转出。
+        client.post(
+            f"/finance/payments/{tx.id}/pay",
+            data={
+                "paid_amount_yuan": "11000.00",
+                "payment_method": "银行转账",
+                "fund_account": FundAccount.PUBLIC.value,
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.settled is True
+        assert tx.paid_amount_cents == 1_100_000
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 1_100_000
+        assert summary.total_pending_cents == 0
+        assert summary.total_outstanding_cents == 1_900_000
+
+        # 关联历史支出：新增已转出 5000，并可解除关联而不删除原支出。
+        historical = self._settled_expense(p.id, 500_000)
+        client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/link-expense",
+            data={"transaction_id": historical.id},
+            follow_redirects=True,
+        )
+        historical_link = ProjectOutsourcingPayment.query.filter_by(
+            transaction_id=historical.id
+        ).one()
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 1_600_000
+        assert summary.total_outstanding_cents == 1_400_000
+
+        # 已归集到外包项的支出不能直接改成收入。
+        edit_rv = client.post(
+            f"/transactions/{historical.id}/edit",
+            data={
+                "type": "income",
+                "amount_yuan": "5000.00",
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "供应商",
+                "recipient_user_id": 0,
+                "note": "尝试改为收入",
+            },
+            follow_redirects=True,
+        )
+        assert "不能修改为收入" in edit_rv.get_data(as_text=True)
+        assert TransactionEditRequest.query.filter_by(
+            transaction_id=historical.id, status="open"
+        ).count() == 0
+
+        client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/payments/{historical_link.id}/unlink",
+            follow_redirects=True,
+        )
+        assert _db.session.get(Transaction, historical.id) is not None
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 1_100_000
+        assert summary.total_outstanding_cents == 1_900_000
+
+        # 仍有未转金额时，不能把外包项标记为已完成。
+        rv = client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/edit",
+            data={
+                "title": item.title,
+                "vendor_name": item.vendor_name,
+                "linked_child_project_id": 0,
+                "contract_amount_yuan": "30000.00",
+                "status": "completed",
+                "note": "尝试完成",
+            },
+            follow_redirects=True,
+        )
+        assert "尚未转出，不能标记为已完成" in rv.get_data(as_text=True)
+        _db.session.refresh(item)
+        assert item.status == "active"
+
+    def test_linked_child_contract_is_dynamic_and_child_side_stays_isolated(self, client):
+        parent = self._project(
+            "ProjOutsourcingParent",
+            leader="wang",
+            expected_cents=5_000_000,
+        )
+        child = self._project(
+            "ProjOutsourcingChild",
+            leader="hu",
+            expected_cents=3_000_000,
+        )
+        link = ProjectLink(
+            parent_project_id=parent.id,
+            child_project_id=child.id,
+            status="active",
+            start_date=date.today(),
+        )
+        _db.session.add(link)
+        _db.session.commit()
+
+        login(client, "admin", "admin123!")
+        rv = self._create_item(
+            client,
+            parent.id,
+            title="外包子项目",
+            vendor="合作开发团队",
+            amount="",
+            linked_child_project_id=child.id,
+        )
+        assert rv.status_code == 200
+        item = ProjectOutsourcingItem.query.filter_by(project_id=parent.id).one()
+        assert item.linked_child_project_id == child.id
+        assert item.contract_amount_cents == 0
+        summary = project_outsourcing_summary(parent.id)
+        assert summary.total_contract_cents == 3_000_000
+        assert summary.items[0].contract_is_dynamic is True
+
+        _db.session.add(
+            ProjectExpectedIncomeAdjustment(
+                project_id=child.id,
+                amount_cents=500_000,
+                note="子项目追加应收",
+                status="executed",
+                created_by_user_id=get_seed()["users"]["admin"],
+            )
+        )
+        _db.session.commit()
+        summary = project_outsourcing_summary(parent.id)
+        assert summary.total_contract_cents == 3_500_000
+
+        page_html = client.get(
+            f"/projects/{parent.id}/outsourcing"
+        ).get_data(as_text=True)
+        assert "合同额动态取自子项目" in page_html
+        assert child.name in page_html
+
+        # 普通成员不能查看或维护外包账务。
+        client.post("/logout")
+        login(client, "si")
+        denied = client.get(
+            f"/projects/{parent.id}/outsourcing", follow_redirects=False
+        )
+        assert denied.status_code in (301, 302, 303)
+        parent_html = client.get(f"/projects/{parent.id}").get_data(as_text=True)
+        assert f'/projects/{parent.id}/outsourcing' not in parent_html
+        assert item.title not in parent_html
+
+        # 子项目成员看不到父项目以及外包关系。
+        client.post("/logout")
+        login(client, "hu")
+        child_html = client.get(f"/projects/{child.id}").get_data(as_text=True)
+        assert parent.name not in child_html
+        assert item.title not in child_html
+        assert item.vendor_name not in child_html
+
+        # 财务账号即使不是项目成员，也能进入外包账务页面。
+        finance = User(
+            username="outsourcing_finance",
+            role="viewer",
+            is_active=True,
+            is_finance=True,
+        )
+        finance.set_password("123456!")
+        _db.session.add(finance)
+        _db.session.commit()
+        client.post("/logout")
+        login(client, finance.username)
+        finance_page = client.get(
+            f"/projects/{parent.id}/outsourcing"
+        )
+        assert finance_page.status_code == 200
+
+        # 同一子项目不能同时挂两个未取消的外包项。
+        client.post("/logout")
+        login(client, "admin", "admin123!")
+        before = ProjectOutsourcingItem.query.filter_by(
+            project_id=parent.id
+        ).count()
+        duplicate = self._create_item(
+            client,
+            parent.id,
+            title="重复外包",
+            vendor="另一个团队",
+            amount="",
+            linked_child_project_id=child.id,
+        )
+        assert "已经存在未取消的外包项" in duplicate.get_data(as_text=True)
+        assert ProjectOutsourcingItem.query.filter_by(
+            project_id=parent.id
+        ).count() == before
+
+        # 即使隐藏关联已经结束，子项目仍被不取消的外包项引用，也不能直接删除。
+        link.status = "ended"
+        link.end_date = date.today()
+        _db.session.commit()
+        rv = client.post(
+            f"/projects/{child.id}/delete-request",
+            follow_redirects=True,
+        )
+        assert "仍被" in rv.get_data(as_text=True)
+        assert ProjectDeleteRequest.query.filter_by(
+            project_id=child.id, status="open"
+        ).first() is None
+
+    def test_overpayment_and_duplicate_expense_link_are_visible_and_safe(self, client):
+        p = self._project("ProjOutsourcingOverpay")
+        login(client, "admin", "admin123!")
+        self._create_item(
+            client,
+            p.id,
+            title="设计外包",
+            vendor="设计团队",
+            amount="1000.00",
+        )
+        item = ProjectOutsourcingItem.query.filter_by(project_id=p.id).one()
+        tx = self._settled_expense(p.id, 150_000, note="设计外包历史付款")
+        client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/link-expense",
+            data={"transaction_id": tx.id},
+            follow_redirects=True,
+        )
+
+        summary = project_outsourcing_summary(p.id)
+        assert summary.total_transferred_cents == 150_000
+        assert summary.total_outstanding_cents == 0
+        assert summary.total_overpaid_cents == 50_000
+        html = client.get(
+            f"/projects/{p.id}/outsourcing"
+        ).get_data(as_text=True)
+        assert "累计超付" in html
+        assert "超付金额" in html
+
+        # 超付金额允许将外包项标记完成，但有付款记录后不能再直接取消。
+        client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/edit",
+            data={
+                "title": item.title,
+                "vendor_name": item.vendor_name,
+                "linked_child_project_id": 0,
+                "contract_amount_yuan": "1000.00",
+                "status": "completed",
+                "note": "已经全部转完",
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(item)
+        assert item.status == "completed"
+        cancel_rv = client.post(
+            f"/projects/{p.id}/outsourcing/{item.id}/edit",
+            data={
+                "title": item.title,
+                "vendor_name": item.vendor_name,
+                "linked_child_project_id": 0,
+                "contract_amount_yuan": "1000.00",
+                "status": "cancelled",
+                "note": "尝试取消",
+            },
+            follow_redirects=True,
+        )
+        assert "不能直接取消" in cancel_rv.get_data(as_text=True)
+        _db.session.refresh(item)
+        assert item.status == "completed"
+
+        # 同一笔支出不能重复归集到第二个外包项。
+        self._create_item(
+            client,
+            p.id,
+            title="另一个外包",
+            vendor="另一团队",
+            amount="500.00",
+        )
+        other = ProjectOutsourcingItem.query.filter_by(
+            project_id=p.id, title="另一个外包"
+        ).one()
+        duplicate = client.post(
+            f"/projects/{p.id}/outsourcing/{other.id}/link-expense",
+            data={"transaction_id": tx.id},
+            follow_redirects=True,
+        )
+        assert "已经关联到其他外包项" in duplicate.get_data(as_text=True)
+        assert ProjectOutsourcingPayment.query.filter_by(
+            transaction_id=tx.id
+        ).count() == 1
+
+    def test_deleting_project_cleans_outsourcing_records(self, client):
+        p = self._project("ProjOutsourcingDeleteCleanup")
+        pid = int(p.id)
+        login(client, "admin", "admin123!")
+        self._create_item(
+            client,
+            pid,
+            title="删除清理测试",
+            vendor="临时外包方",
+            amount="1000.00",
+        )
+        item = ProjectOutsourcingItem.query.filter_by(project_id=pid).one()
+        tx = self._settled_expense(pid, 100_000)
+        client.post(
+            f"/projects/{pid}/outsourcing/{item.id}/link-expense",
+            data={"transaction_id": tx.id},
+            follow_redirects=True,
+        )
+        tx_id = int(tx.id)
+
+        client.post(f"/projects/{pid}/delete-request", follow_redirects=True)
+        req = ProjectDeleteRequest.query.filter_by(
+            project_id=pid, status="open"
+        ).one()
+        assert req is not None
+        client.post(
+            f"/projects/{pid}/delete-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        assert Project.query.filter_by(id=pid).first() is None
+        assert ProjectOutsourcingItem.query.filter_by(project_id=pid).count() == 0
+        assert ProjectOutsourcingPayment.query.filter_by(project_id=pid).count() == 0
+        assert _db.session.get(Transaction, tx_id) is None

@@ -545,6 +545,24 @@ def projects_delete_request(project_id: int):
         flash("该项目存在生效中的隐藏父关联，请先由内置 admin 结束关联后再删除", "warning")
         return redirect(url_for("main.project_detail", project_id=project_id))
 
+    linked_outsourcing = (
+        ProjectOutsourcingItem.query.filter(
+            ProjectOutsourcingItem.linked_child_project_id == int(p.id),
+            ProjectOutsourcingItem.status != "cancelled",
+        )
+        .first()
+    )
+    if linked_outsourcing is not None:
+        parent = db.session.get(
+            Project, int(linked_outsourcing.project_id)
+        )
+        parent_name = parent.name if parent else f"项目#{linked_outsourcing.project_id}"
+        flash(
+            f"该项目仍被「{parent_name}」的外包项引用，请先由父项目取消或解除外包关联后再删除",
+            "warning",
+        )
+        return redirect(url_for("main.project_detail", project_id=project_id))
+
     # 禁止删除仍有生效隐藏关联子项目的父项目
     active_subs = [
         link.child_project
@@ -671,6 +689,14 @@ def _do_delete_project(p: Project) -> None:
     txs = Transaction.query.filter_by(project_id=pid).all()
     tx_ids = [t.id for t in txs]
     members = ProjectMember.query.filter_by(project_id=pid).all()
+
+    # 外包关联先清理，避免删除支出流水时形成悬空归集记录。
+    db.session.query(ProjectOutsourcingPayment).filter(
+        ProjectOutsourcingPayment.project_id == pid
+    ).delete(synchronize_session=False)
+    db.session.query(ProjectOutsourcingItem).filter(
+        ProjectOutsourcingItem.project_id == pid
+    ).delete(synchronize_session=False)
 
     # 通用审批快照/管理审核表是多态表，需要按申请类型与项目内申请 ID 一并清理。
     flow_request_ids = {
