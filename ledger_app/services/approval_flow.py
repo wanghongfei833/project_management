@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -119,6 +120,13 @@ class ApprovalView:
     can_override: bool
     override_role_code: str
     override_button_label: str
+    approved_names: tuple[str, ...] = ()
+    pending_names: tuple[str, ...] = ()
+    override_username: str = ""
+
+    @property
+    def status_label(self) -> str:
+        return "审核已通过" if self.is_approved else "审核中 · 尚未通过"
 
 
 @dataclass(frozen=True)
@@ -293,6 +301,8 @@ def approval_view(
     viewer_id: int | None,
     viewer_is_admin: bool = False,
     leader_user_id: int | None = None,
+    usernames: Mapping[int, str] | None = None,
+    include_names: bool = True,
 ) -> ApprovalView:
     uid = int(viewer_id) if viewer_id else None
     leader_id = int(leader_user_id) if leader_user_id else None
@@ -320,6 +330,54 @@ def approval_view(
         override_role_code = ""
         override_button_label = ""
 
+    name_map = {
+        int(user_id): str(name)
+        for user_id, name in (usernames or {}).items()
+    }
+    if include_names:
+        needed_ids = set(state.voter_ids)
+        if override and override.user_id is not None:
+            needed_ids.add(int(override.user_id))
+        missing_ids = needed_ids - set(name_map)
+        if missing_ids:
+            for user_id, username in (
+                db.session.query(User.id, User.username)
+                .filter(User.id.in_(missing_ids))
+                .all()
+            ):
+                name_map[int(user_id)] = username
+
+    if include_names:
+        voter_ids_ordered = sorted(
+            state.voter_ids,
+            key=lambda user_id: (
+                name_map.get(int(user_id), f"用户#{user_id}"),
+                int(user_id),
+            ),
+        )
+        approved_names = tuple(
+            name_map.get(int(user_id), f"用户#{user_id}")
+            for user_id in voter_ids_ordered
+            if int(user_id) in state.approved_ids
+        )
+        pending_names = tuple(
+            name_map.get(int(user_id), f"用户#{user_id}")
+            for user_id in voter_ids_ordered
+            if int(user_id) not in state.approved_ids
+        )
+        override_username = (
+            name_map.get(
+                int(override.user_id),
+                f"用户#{int(override.user_id)}",
+            )
+            if override and override.user_id is not None
+            else ""
+        )
+    else:
+        approved_names = ()
+        pending_names = ()
+        override_username = ""
+
     return ApprovalView(
         request_id=state.request_id,
         voter_ids=state.voter_ids,
@@ -343,6 +401,9 @@ def approval_view(
         ),
         override_role_code=override_role_code,
         override_button_label=override_button_label,
+        approved_names=approved_names,
+        pending_names=pending_names,
+        override_username=override_username,
     )
 
 
@@ -353,12 +414,16 @@ def approval_view_for_request(
     viewer_id: int | None,
     viewer_is_admin: bool = False,
     leader_user_id: int | None = None,
+    usernames: Mapping[int, str] | None = None,
+    include_names: bool = True,
 ) -> ApprovalView:
     return approval_view(
         approval_state(request_type, request),
         viewer_id=viewer_id,
         viewer_is_admin=viewer_is_admin,
         leader_user_id=leader_user_id,
+        usernames=usernames,
+        include_names=include_names,
     )
 
 
@@ -381,6 +446,7 @@ def resolve_vote_mode(
         viewer_id=viewer_id,
         viewer_is_admin=viewer_is_admin,
         leader_user_id=leader_user_id,
+        include_names=False,
     )
     if view.can_ordinary_vote:
         return "ordinary"
@@ -414,6 +480,7 @@ def record_approval_vote(
         viewer_id=uid,
         viewer_is_admin=admin_user,
         leader_user_id=leader_user_id,
+        include_names=False,
     )
 
     if state.is_approved:

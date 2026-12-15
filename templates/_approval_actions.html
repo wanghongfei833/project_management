@@ -1,11 +1,50 @@
 {# 通用审批进度与操作按钮。调用方需传入 ApprovalView。 #}
 {% macro progress(view, compact=false) -%}
-  <span class="{% if compact %}project-cell-sub{% else %}small text-muted{% endif %}">
-    成员同意 {{ view.approved_count }}/{{ view.total_count }}
-    {%- if view.override_approved %} · {{ view.override_label }}
-    {%- elif view.all_members_approved %} · 全部成员已同意
-    {%- endif %}
-  </span>
+  <div class="approval-progress{% if compact %} is-compact{% endif %}">
+    <div class="approval-progress-head">
+      <span class="approval-status {% if view.is_approved %}is-approved{% else %}is-pending{% endif %}">
+        <i class="bi bi-{% if view.is_approved %}check-circle-fill{% else %}hourglass-split{% endif %}"></i>
+        {{ view.status_label }}
+      </span>
+      {% if not view.override_approved %}
+        <span class="approval-count">普通同意 {{ view.approved_count }}/{{ view.total_count }}</span>
+      {% endif %}
+    </div>
+
+    {% if view.override_approved %}
+      <div class="approval-people-line is-approved">
+        <span class="approval-people-label">{{ view.override_label }}</span>
+        {% if view.override_username %}
+          <span class="approval-person">{{ view.override_username }}</span>
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="approval-people-line">
+        <span class="approval-people-label">已同意</span>
+        {% if view.approved_names %}
+          {% for name in view.approved_names %}
+            <span class="approval-person is-approved">{{ name }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="approval-person is-empty">暂无</span>
+        {% endif %}
+      </div>
+      {% if view.pending_names %}
+        <div class="approval-people-line">
+          <span class="approval-people-label">待同意</span>
+          {% for name in view.pending_names %}
+            <span class="approval-person is-pending">{{ name }}</span>
+          {% endfor %}
+        </div>
+      {% elif view.total_count == 0 %}
+        <div class="approval-people-line">
+          <span class="approval-people-label">普通成员</span>
+          <span class="approval-person is-empty">无</span>
+          <span class="text-muted">请使用负责人/管理员管理审核</span>
+        </div>
+      {% endif %}
+    {% endif %}
+  </div>
 {%- endmacro %}
 
 {% macro buttons(view, approve_url, next_url='', cancel_url='', cancel_label='取消申请',

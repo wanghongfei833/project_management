@@ -59,6 +59,7 @@ from ledger_app.log_rules import (
 )
 from ledger_app.sms import render_pending_text
 from ledger_app.sms_alerts import build_alert_plans, send_pending_alerts
+from ledger_app.pending import pending_items_for_user
 
 
 @pytest.fixture(scope="session")
@@ -1204,10 +1205,23 @@ class TestPendingApprovals:
         # 发起后 0/2：发起人自己也不是自动同意，必须点击一次普通同意。
         html = client.get("/approvals").data.decode("utf-8")
         assert "ProjTodo" in html
-        assert "成员同意 0/2" in html
+        assert "审核中 · 尚未通过" in html
+        assert "普通同意 0/2" in html
+        assert "已同意" in html and "暂无" in html
+        assert "待同意" in html
         assert f"/transactions/{tx.id}/create-approve" in html
         assert f'href="/projects/{p.id}#pending-tx-{tx.id}"' in html
         assert "普通同意" in html
+        pending_item = next(
+            item
+            for item in pending_items_for_user(
+                get_seed()["users"]["si"], is_admin_user=False
+            )
+            if item.kind == "tx_create"
+        )
+        assert pending_item.status_label == "审核中 · 尚未通过"
+        assert pending_item.approved_names == ()
+        assert pending_item.pending_names == ("si", "wang")
 
         project_html = client.get(f"/projects/{p.id}").data.decode("utf-8")
         assert f'id="pending-tx-{tx.id}"' in project_html
@@ -2919,7 +2933,10 @@ class TestPaymentWorkflow:
 
         # 发起人不是自动同意：初始为 0/2，且发起人自己可以普通同意。
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "成员同意 0/2" in html
+        assert "审核中 · 尚未通过" in html
+        assert "普通同意 0/2" in html
+        assert "已同意" in html and "暂无" in html
+        assert "待同意" in html
         assert "普通同意" in html
         assert f"/transactions/{tx.id}/create-approve" in html
         assert "负责人审核通过" not in html
@@ -2928,7 +2945,8 @@ class TestPaymentWorkflow:
         client.post("/logout")
         login(client, "wang")
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "成员同意 0/2" in html
+        assert "审核中 · 尚未通过" in html
+        assert "普通同意 0/2" in html
         assert "普通同意" in html
         assert "负责人审核通过" in html
         assert f"/transactions/{tx.id}/create-approve" in html
@@ -2942,9 +2960,19 @@ class TestPaymentWorkflow:
         _db.session.refresh(tx)
         assert tx.status == "pending"
         html = client.get(f"/projects/{p.id}").get_data(as_text=True)
-        assert "成员同意 1/2" in html
+        assert "审核中 · 尚未通过" in html
+        assert "普通同意 1/2" in html
         assert "我已普通同意" in html
         assert "负责人审核通过" in html
+        pending_item = next(
+            item
+            for item in pending_items_for_user(
+                get_seed()["users"]["wang"], is_admin_user=False
+            )
+            if item.kind == "tx_create"
+        )
+        assert pending_item.approved_names == ("wang",)
+        assert pending_item.pending_names == ("si",)
 
         # 负责人可以继续使用管理审核直接完成，不受已普通同意记录影响。
         client.post(
@@ -3350,6 +3378,8 @@ class TestMultiMemberApprovalRules:
         _db.session.refresh(tx)
         assert tx.status == "pending"
         html = client.get("/approvals").get_data(as_text=True)
+        assert "审核中 · 尚未通过" in html
+        assert "普通同意 1/3" in html
         assert "我已普通同意" in html
         assert "负责人审核通过" in html
 

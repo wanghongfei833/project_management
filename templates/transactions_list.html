@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_approval_actions.html" as approval_ui %}
 {% block title %}流水 - 项目账本{% endblock %}
 {% block content %}
   <div class="d-flex justify-content-between align-items-center mb-3">
@@ -103,17 +104,9 @@
               {% set ereq = edit_req_by_tx.get(t.id) %}
               {% if ereq %}
                 {% set edit_view = edit_view_by_tx.get(t.id) %}
-                <div class="small text-muted mb-1">
-                  修改审批：成员同意 {{ edit_view.approved_count if edit_view else 0 }}/{{ edit_view.total_count if edit_view else 0 }}
-                  {%- if edit_view and edit_view.override_approved %} · {{ edit_view.override_label }}
-                  {%- elif edit_view and edit_view.all_members_approved %} · 全部成员已同意
-                  {%- else %} · 进行中
-                  {%- endif %}
-                </div>
-                {% if edit_view and edit_view.is_approved %}
-                  <span class="badge text-bg-success">已审核通过</span>
-                {% else %}
-                  <span class="badge text-bg-warning">审批中</span>
+                {% if edit_view %}
+                  <div class="small text-muted mb-1">修改审批</div>
+                  {{ approval_ui.progress(edit_view, true) }}
                 {% endif %}
               {% elif is_admin and t.project_id %}
                 <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.transactions_edit', transaction_id=t.id) }}">修改</a>

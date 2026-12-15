@@ -129,6 +129,12 @@ def transactions_list():
                 for pid in pids
             }
             if reqs:
+                approval_user_names = {
+                    int(user_id): username
+                    for user_id, username in db.session.query(
+                        User.id, User.username
+                    ).all()
+                }
                 states = build_approval_states(APPROVAL_TX_EDIT, reqs)
                 for req in reqs:
                     view = approval_view(
@@ -138,6 +144,7 @@ def transactions_list():
                         leader_user_id=leader_by_project.get(
                             int(req.project_id)
                         ),
+                        usernames=approval_user_names,
                     )
                     edit_view_by_tx[int(req.transaction_id)] = view
                 edit_ready_by_tx = {

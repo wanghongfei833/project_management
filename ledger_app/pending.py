@@ -78,10 +78,25 @@ class PendingItem:
     override_label: str
     override_button_label: str
     all_members_approved: bool
+    approved_names: tuple[str, ...]
+    pending_names: tuple[str, ...]
+    override_username: str
 
     @property
     def has_action(self) -> bool:
         return bool(self.can_ordinary_vote or self.can_override)
+
+    @property
+    def total_count(self) -> int:
+        return int(self.required_count)
+
+    @property
+    def is_approved(self) -> bool:
+        return bool(self.override_approved or self.all_members_approved)
+
+    @property
+    def status_label(self) -> str:
+        return "审核已通过" if self.is_approved else "审核中 · 尚未通过"
 
 
 def _type_label(tx_type: str) -> str:
@@ -150,12 +165,21 @@ def _view_fields(view: ApprovalView) -> dict:
         "override_label": view.override_label,
         "override_button_label": view.override_button_label,
         "all_members_approved": view.all_members_approved,
+        "approved_names": view.approved_names,
+        "pending_names": view.pending_names,
+        "override_username": view.override_username,
     }
 
 
 def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[PendingItem]:
     """返回当前用户可处理的审批，以及自己已参与、仍在等待的审批。"""
     uid = int(user_id)
+    approval_user_names = {
+        int(user_id_): username
+        for user_id_, username in db.session.query(
+            User.id, User.username
+        ).all()
+    }
     leaders = {
         int(pid): (int(lid) if lid else None)
         for pid, lid in db.session.query(Project.id, Project.leader_user_id).all()
@@ -176,6 +200,7 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
             viewer_id=uid,
             viewer_is_admin=is_admin_user,
             leader_user_id=leaders.get(int(project_id)),
+            usernames=approval_user_names,
         )
 
     items: list[PendingItem] = []

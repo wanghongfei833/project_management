@@ -223,6 +223,75 @@
         outline: 2px solid rgba(31, 79, 120, .32);
         outline-offset: 3px;
       }
+      .approval-progress {
+        min-width: 0;
+        padding: .38rem .48rem;
+        border: 1px solid #e6ebf0;
+        border-radius: 9px;
+        background: #fbfcfd;
+      }
+      .approval-progress.is-compact {
+        padding: .18rem .25rem;
+        border-color: transparent;
+        border-radius: 7px;
+        background: transparent;
+      }
+      .approval-progress-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .4rem;
+        flex-wrap: wrap;
+      }
+      .approval-status {
+        display: inline-flex;
+        align-items: center;
+        gap: .24rem;
+        padding: .12rem .38rem;
+        border-radius: 999px;
+        font-size: .68rem;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .approval-status.is-pending { color: #956000; background: #fff0cf; }
+      .approval-status.is-approved { color: #087a43; background: #e1f4e9; }
+      .approval-count {
+        color: #5e6a78;
+        font-size: .7rem;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+      .approval-people-line {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: .24rem;
+        margin-top: .2rem;
+        color: #6d7885;
+        font-size: .68rem;
+      }
+      .approval-people-label {
+        color: #87919d;
+        font-weight: 600;
+      }
+      .approval-person {
+        display: inline-flex;
+        align-items: center;
+        padding: .07rem .32rem;
+        color: #4d5967;
+        border-radius: 999px;
+        background: #eff2f5;
+        font-size: .66rem;
+        font-weight: 600;
+        line-height: 1.35;
+      }
+      .approval-person.is-approved { color: #0a7843; background: #e6f5ec; }
+      .approval-person.is-pending { color: #9b6400; background: #fff2d8; }
+      .approval-person.is-empty { color: #98a2ae; background: #f1f3f5; font-weight: 500; }
+      .approval-progress.is-compact .approval-status,
+      .approval-progress.is-compact .approval-person { font-size: .62rem; }
+      .approval-progress.is-compact .approval-people-line,
+      .approval-progress.is-compact .approval-count { font-size: .64rem; }
       main.container > form.card {
         overflow: hidden;
         border-radius: 14px;

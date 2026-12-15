@@ -1,4 +1,5 @@
 {# 待办条目列表；调用方需要先定义 items（PendingItem 列表） #}
+{% import "_approval_actions.html" as approval_ui %}
 {% for item in items %}
   <div class="list-group-item d-flex justify-content-between align-items-start gap-2 py-2">
     <a class="pending-item-link flex-grow-1" href="{{ item.detail_url }}">
@@ -10,11 +11,8 @@
       <div class="small mt-1">{{ item.summary }}</div>
       <div class="text-muted" style="font-size:.75rem;">
         {{ item.requester }} 发起{% if item.created_at %} · {{ item.created_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
-        · 成员同意 {{ item.approved_count }}/{{ item.required_count }}
-        {%- if item.override_approved %} · {{ item.override_label }}
-        {%- elif item.all_members_approved %} · 全部成员已同意
-        {%- endif %}
       </div>
+      <div class="mt-2">{{ approval_ui.progress(item, true) }}</div>
     </a>
     <div class="flex-shrink-0">
       <div class="d-flex flex-wrap align-items-center justify-content-end gap-1">

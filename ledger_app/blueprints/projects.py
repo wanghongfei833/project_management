@@ -548,6 +548,10 @@ def project_detail(project_id: int):
     query_pid_filter = Transaction.project_id == p.id
     fund_project_ids = {int(p.id)}
     ensure_project_fund_pool(p, commit=True)
+    approval_user_names = {
+        int(user_id): username
+        for user_id, username in db.session.query(User.id, User.username).all()
+    }
 
     tx_page = request.args.get("tx_page", 1, type=int) or 1
     tx_page = max(tx_page, 1)
@@ -584,6 +588,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         for tid, req in edit_req_by_tx.items()
     }
@@ -612,6 +617,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         for tid, req in delete_req_by_tx.items()
     }
@@ -647,6 +653,7 @@ def project_detail(project_id: int):
                 viewer_id=int(current_user.id),
                 viewer_is_admin=is_admin(),
                 leader_user_id=p.leader_user_id,
+                usernames=approval_user_names,
             )
             for tid, req in pending_create_req_by_tx.items()
         }
@@ -674,6 +681,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         for adj in adjustments
         if adj.status == "pending"
@@ -731,6 +739,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         if delete_req
         else None
@@ -861,6 +870,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         if end_change_req
         else None
@@ -889,6 +899,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         if end_req
         else None
@@ -910,6 +921,7 @@ def project_detail(project_id: int):
             viewer_id=int(current_user.id),
             viewer_is_admin=is_admin(),
             leader_user_id=p.leader_user_id,
+            usernames=approval_user_names,
         )
         if end_revive_req
         else None
@@ -938,7 +950,7 @@ def project_detail(project_id: int):
     )
 
     # 构建用户ID→名称映射（用于显示项目人员姓名）
-    user_name_map = {u.id: u.username for u in User.query.all()}
+    user_name_map = approval_user_names
 
     child_visible_ids = {
         int(row.child.id)
