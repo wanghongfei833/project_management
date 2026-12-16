@@ -1513,6 +1513,470 @@ def _migration_0010_outsourcing_ledger() -> None:
     db.session.commit()
 
 
+def _migration_0011_multi_company() -> None:
+    """多公司主体：公司、税务档案、用户公司权限及历史数据归属。"""
+    if not _table_exists("companies"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE companies (
+                  id INTEGER PRIMARY KEY,
+                  name VARCHAR(256) NOT NULL UNIQUE,
+                  short_name VARCHAR(128) NOT NULL,
+                  tax_no VARCHAR(64),
+                  legal_representative VARCHAR(128),
+                  address VARCHAR(512),
+                  phone VARCHAR(64),
+                  bank_name VARCHAR(256),
+                  bank_account VARCHAR(128),
+                  taxpayer_type VARCHAR(16) NOT NULL DEFAULT 'small_scale',
+                  is_default BOOLEAN NOT NULL DEFAULT 0,
+                  is_active BOOLEAN NOT NULL DEFAULT 1,
+                  sort_order INTEGER NOT NULL DEFAULT 0,
+                  created_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+
+    if not _table_exists("company_tax_profiles"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_tax_profiles (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  taxpayer_type VARCHAR(16) NOT NULL DEFAULT 'small_scale',
+                  default_vat_rate NUMERIC(8,4) NOT NULL DEFAULT 0,
+                  corporate_income_tax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.25,
+                  surtax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.12,
+                  dividend_tax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.20,
+                  statutory_reserve_rate NUMERIC(8,4) NOT NULL DEFAULT 0.10,
+                  effective_from DATE NOT NULL,
+                  effective_to DATE,
+                  note TEXT,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE INDEX ix_company_tax_profiles_company_id "
+                "ON company_tax_profiles (company_id)"
+            )
+        )
+
+    if not _table_exists("company_user_roles"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_user_roles (
+                  company_id INTEGER NOT NULL,
+                  user_id INTEGER NOT NULL,
+                  role VARCHAR(24) NOT NULL DEFAULT 'member',
+                  is_active BOOLEAN NOT NULL DEFAULT 1,
+                  created_at DATETIME NOT NULL,
+                  PRIMARY KEY (company_id, user_id),
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+
+    for table_name, column_definition in (
+        ("projects", "company_id INTEGER"),
+        ("transactions", "company_id INTEGER"),
+        ("transactions", "invoice_status VARCHAR(24) NOT NULL DEFAULT 'none'"),
+        ("project_outsourcing_items", "company_id INTEGER"),
+        ("project_outsourcing_payments", "company_id INTEGER"),
+        ("project_dividend_distributions", "company_id INTEGER"),
+    ):
+        if _table_exists(table_name) and not _column_exists(table_name, column_definition.split()[0]):
+            db.session.execute(
+                text(f"ALTER TABLE {table_name} ADD COLUMN {column_definition}")
+            )
+    for table_name in (
+        "projects",
+        "transactions",
+        "project_outsourcing_items",
+        "project_outsourcing_payments",
+        "project_dividend_distributions",
+    ):
+        if _table_exists(table_name) and _column_exists(table_name, "company_id"):
+            db.session.execute(
+                text(
+                    f"CREATE INDEX IF NOT EXISTS ix_{table_name}_company_id "
+                    f"ON {table_name} (company_id)"
+                )
+            )
+    if _table_exists("transactions") and _column_exists("transactions", "invoice_status"):
+        db.session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_transactions_invoice_status "
+                "ON transactions (invoice_status)"
+            )
+        )
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for name, short_name, taxpayer_type, is_default, sort_order in (
+        ("成都星瞳科技有限责任公司", "成都星瞳", "small_scale", 1, 0),
+        ("成都泽言材料有限责任公司", "泽言材料", "general", 0, 1),
+    ):
+        db.session.execute(
+            text(
+                """
+                INSERT OR IGNORE INTO companies
+                  (name, short_name, taxpayer_type, is_default, is_active,
+                   sort_order, created_at)
+                VALUES
+                  (:name, :short_name, :taxpayer_type, :is_default, 1,
+                   :sort_order, :created_at)
+                """
+            ),
+            {
+                "name": name,
+                "short_name": short_name,
+                "taxpayer_type": taxpayer_type,
+                "is_default": is_default,
+                "sort_order": sort_order,
+                "created_at": now,
+            },
+        )
+    db.session.flush()
+
+    company_ids = {
+        str(row[0]): int(row[1])
+        for row in db.session.execute(text("SELECT name, id FROM companies")).all()
+    }
+    xingtong_id = company_ids["成都星瞳科技有限责任公司"]
+    zeyan_id = company_ids["成都泽言材料有限责任公司"]
+
+    for company_id, taxpayer_type, vat_rate, effective_from in (
+        (xingtong_id, "small_scale", 0.01, "2026-01-01"),
+        (zeyan_id, "general", 0.13, "2027-01-01"),
+    ):
+        exists = db.session.execute(
+            text(
+                "SELECT id FROM company_tax_profiles "
+                "WHERE company_id = :company_id LIMIT 1"
+            ),
+            {"company_id": company_id},
+        ).first()
+        if exists is None:
+            db.session.execute(
+                text(
+                    """
+                    INSERT INTO company_tax_profiles
+                      (company_id, taxpayer_type, default_vat_rate,
+                       corporate_income_tax_rate, surtax_rate,
+                       dividend_tax_rate, statutory_reserve_rate,
+                       effective_from, created_at)
+                    VALUES
+                      (:company_id, :taxpayer_type, :vat_rate,
+                       0.25, 0.12, 0.20, 0.10, :effective_from, :created_at)
+                    """
+                ),
+                {
+                    "company_id": company_id,
+                    "taxpayer_type": taxpayer_type,
+                    "vat_rate": vat_rate,
+                    "effective_from": effective_from,
+                    "created_at": now,
+                },
+            )
+
+    for row in db.session.execute(
+        text("SELECT id, username, role, is_finance FROM users WHERE is_active = 1")
+    ).mappings().all():
+        role_a = (
+            "company_admin"
+            if row["role"] == "admin" or row["username"] in ("王洪飞", "wang")
+            else ("finance" if row["is_finance"] else "member")
+        )
+        db.session.execute(
+            text(
+                "INSERT OR IGNORE INTO company_user_roles "
+                "(company_id, user_id, role, is_active, created_at) "
+                "VALUES (:company_id, :user_id, :role, 1, :created_at)"
+            ),
+            {
+                "company_id": xingtong_id,
+                "user_id": int(row["id"]),
+                "role": role_a,
+                "created_at": now,
+            },
+        )
+        if row["username"] in ("admin", "王洪飞", "wang") or row["role"] == "admin":
+            db.session.execute(
+                text(
+                    "INSERT OR IGNORE INTO company_user_roles "
+                    "(company_id, user_id, role, is_active, created_at) "
+                    "VALUES (:company_id, :user_id, 'company_admin', 1, :created_at)"
+                ),
+                {
+                    "company_id": zeyan_id,
+                    "user_id": int(row["id"]),
+                    "created_at": now,
+                },
+            )
+
+    for table_name in (
+        "projects",
+        "transactions",
+        "project_outsourcing_items",
+        "project_outsourcing_payments",
+        "project_dividend_distributions",
+    ):
+        if _table_exists(table_name):
+            db.session.execute(
+                text(
+                    f"UPDATE {table_name} SET company_id = :company_id "
+                    "WHERE company_id IS NULL"
+                ),
+                {"company_id": xingtong_id},
+            )
+    db.session.commit()
+
+
+def _migration_0012_invoices() -> None:
+    """进项/销项发票台账、附件和业务归集。"""
+    if not _table_exists("invoices"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE invoices (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  project_id INTEGER,
+                  outsourcing_item_id INTEGER,
+                  direction VARCHAR(16) NOT NULL,
+                  invoice_type VARCHAR(32) NOT NULL DEFAULT 'other',
+                  invoice_code VARCHAR(64),
+                  invoice_number VARCHAR(64) NOT NULL,
+                  issue_date DATE NOT NULL,
+                  seller_name VARCHAR(256),
+                  seller_tax_no VARCHAR(64),
+                  buyer_name VARCHAR(256),
+                  buyer_tax_no VARCHAR(64),
+                  description VARCHAR(512),
+                  amount_excl_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  tax_rate NUMERIC(8,4) NOT NULL DEFAULT 0,
+                  tax_amount_cents BIGINT NOT NULL DEFAULT 0,
+                  total_cents BIGINT NOT NULL DEFAULT 0,
+                  is_deductible BOOLEAN NOT NULL DEFAULT 1,
+                  status VARCHAR(24) NOT NULL DEFAULT 'pending',
+                  is_red BOOLEAN NOT NULL DEFAULT 0,
+                  original_invoice_id INTEGER,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  verified_by_user_id INTEGER,
+                  verified_at DATETIME,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(outsourcing_item_id) REFERENCES project_outsourcing_items(id) ON DELETE SET NULL,
+                  FOREIGN KEY(original_invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+                  FOREIGN KEY(verified_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    for index_name, column in (
+        ("ix_invoices_company_id", "company_id"),
+        ("ix_invoices_project_id", "project_id"),
+        ("ix_invoices_direction", "direction"),
+        ("ix_invoices_status", "status"),
+        ("ix_invoices_issue_date", "issue_date"),
+    ):
+        db.session.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS {index_name} ON invoices ({column})"
+            )
+        )
+
+    if not _table_exists("invoice_attachments"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE invoice_attachments (
+                  id INTEGER PRIMARY KEY,
+                  invoice_id INTEGER NOT NULL,
+                  filename VARCHAR(256) NOT NULL,
+                  stored_path VARCHAR(512) NOT NULL,
+                  sha256 VARCHAR(64) NOT NULL,
+                  uploaded_by_user_id INTEGER,
+                  uploaded_at DATETIME NOT NULL,
+                  FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+                  FOREIGN KEY(uploaded_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("invoice_allocations"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE invoice_allocations (
+                  id INTEGER PRIMARY KEY,
+                  invoice_id INTEGER NOT NULL,
+                  project_id INTEGER,
+                  transaction_id INTEGER,
+                  outsourcing_item_id INTEGER,
+                  amount_excl_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  tax_amount_cents BIGINT NOT NULL DEFAULT 0,
+                  total_cents BIGINT NOT NULL DEFAULT 0,
+                  note VARCHAR(512),
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE SET NULL,
+                  FOREIGN KEY(outsourcing_item_id) REFERENCES project_outsourcing_items(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    db.session.commit()
+
+
+def _migration_0013_company_finance() -> None:
+    """公司经营费用、股东、分红和公司间交易。"""
+    if not _table_exists("company_expenses"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_expenses (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  category VARCHAR(64) NOT NULL DEFAULT '管理费',
+                  title VARCHAR(256) NOT NULL,
+                  amount_cents BIGINT NOT NULL,
+                  occur_date DATE NOT NULL,
+                  settled BOOLEAN NOT NULL DEFAULT 1,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("company_shareholders"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_shareholders (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  user_id INTEGER,
+                  name VARCHAR(128) NOT NULL,
+                  share_ratio NUMERIC(10,6) NOT NULL,
+                  effective_from DATE NOT NULL,
+                  effective_to DATE,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("dividend_declarations"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE dividend_declarations (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  period_start DATE NOT NULL,
+                  period_end DATE NOT NULL,
+                  period_label VARCHAR(128) NOT NULL,
+                  distributable_profit_cents BIGINT NOT NULL DEFAULT 0,
+                  total_dividend_cents BIGINT NOT NULL DEFAULT 0,
+                  corporate_income_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  reserve_cents BIGINT NOT NULL DEFAULT 0,
+                  status VARCHAR(16) NOT NULL DEFAULT 'planned',
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  approved_by_user_id INTEGER,
+                  approved_at DATETIME,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+                  FOREIGN KEY(approved_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("dividend_payouts"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE dividend_payouts (
+                  id INTEGER PRIMARY KEY,
+                  declaration_id INTEGER,
+                  company_id INTEGER NOT NULL,
+                  shareholder_id INTEGER,
+                  recipient_name VARCHAR(128) NOT NULL,
+                  payout_type VARCHAR(24) NOT NULL DEFAULT 'shareholder_dividend',
+                  gross_cents BIGINT NOT NULL,
+                  tax_cents BIGINT NOT NULL DEFAULT 0,
+                  net_cents BIGINT NOT NULL,
+                  status VARCHAR(16) NOT NULL DEFAULT 'planned',
+                  paid_at DATETIME,
+                  paid_by_user_id INTEGER,
+                  voucher_filename VARCHAR(256),
+                  voucher_path VARCHAR(512),
+                  voucher_sha256 VARCHAR(64),
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(declaration_id) REFERENCES dividend_declarations(id) ON DELETE CASCADE,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(shareholder_id) REFERENCES company_shareholders(id) ON DELETE SET NULL,
+                  FOREIGN KEY(paid_by_user_id) REFERENCES users(id),
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("intercompany_transactions"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE intercompany_transactions (
+                  id INTEGER PRIMARY KEY,
+                  from_company_id INTEGER NOT NULL,
+                  to_company_id INTEGER NOT NULL,
+                  from_project_id INTEGER,
+                  to_project_id INTEGER,
+                  title VARCHAR(256) NOT NULL,
+                  amount_cents BIGINT NOT NULL,
+                  occur_date DATE NOT NULL,
+                  status VARCHAR(16) NOT NULL DEFAULT 'settled',
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(from_company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(to_company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(from_project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(to_project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -1531,6 +1995,21 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0010",
         "项目外包账务：外包项与转款流水关联",
         _migration_0010_outsourcing_ledger,
+    ),
+    (
+        "0011",
+        "多公司主体、税务档案、用户公司权限与历史归属",
+        _migration_0011_multi_company,
+    ),
+    (
+        "0012",
+        "进项/销项发票台账、附件和业务归集",
+        _migration_0012_invoices,
+    ),
+    (
+        "0013",
+        "公司经营费用、股东、分红和公司间交易",
+        _migration_0013_company_finance,
     ),
 ]
 

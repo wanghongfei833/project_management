@@ -15,6 +15,10 @@ def projects_list():
 @login_required
 def projects_new():
     form = ProjectForm()
+    active_company = get_active_company()
+    if active_company is None:
+        flash("当前账号没有可访问的公司，请联系管理员授权", "danger")
+        return redirect(url_for("main.dashboard"))
     attach_child_id = request.values.get("attach_child_id", type=int)
     attach_child = (
         db.session.get(Project, int(attach_child_id)) if attach_child_id else None
@@ -25,27 +29,34 @@ def projects_new():
     if attach_child_id and attach_child is None:
         flash("待关联的已有项目不存在", "warning")
         return redirect(url_for("main.project_links_admin"))
+    if attach_child is not None and not project_in_active_company(attach_child):
+        flash("不能跨公司关联项目", "danger")
+        return redirect(url_for("main.project_links_admin"))
     if attach_child is not None and active_parent_link(attach_child.id):
         flash("该已有项目已经存在生效中的父项目关联", "warning")
         return redirect(url_for("main.project_links_admin"))
-    users = User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
+    users = company_accessible_users(int(active_company.id))
     form.member_user_ids.choices = [(u.id, u.username) for u in users]
     form.leader_user_id.choices = [(u.id, u.username) for u in users]
     # 常规创建时只有内置 admin 能直接选择父项目。
     parent_candidates = []
     if is_super_admin() and attach_child is None:
-        parent_candidates = (
-            Project.query.filter(Project.status == "open")
-            .order_by(Project.name.asc())
-            .all()
-        )
+        parent_candidates = [
+            item
+            for item in company_projects(
+                int(active_company.id), active_company
+            )
+            if item.status == "open"
+        ]
     form.parent_project_id.choices = [(0, "（无——独立项目）")] + [(p.id, p.name) for p in parent_candidates]
     # 构建父项目成员映射（用于前端JS分行显示）
     parent_members_map = {
         int(p.id): [int(pm.user_id) for pm in ProjectMember.query.filter_by(project_id=p.id).all()]
         for p in parent_candidates
     }
-    admin_user_ids = _admin_user_ids()
+    admin_user_ids = {
+        int(u.id) for u in users if u.role == Role.ADMIN.value
+    }
     # 计算父项目成员 ID（用于模板显示分两行）
     def _get_parent_member_ids():
         pid = form.parent_project_id.data
@@ -99,6 +110,7 @@ def projects_new():
         can_div = form.can_dividend.data == 1 if linked else True
         p = Project(
             name=name,
+            company_id=int(active_company.id),
             leader_user_id=int(form.leader_user_id.data),
             planned_start_date=form.planned_start_date.data,
             planned_end_date=form.planned_end_date.data,
@@ -195,21 +207,26 @@ def projects_edit(project_id: int):
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     form = ProjectForm()
-    users = User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
+    users = company_accessible_users(int(p.company_id)) if p.company_id else User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
     form.member_user_ids.choices = [(u.id, u.username) for u in users]
     form.leader_user_id.choices = [(u.id, u.username) for u in users]
     # 父项目选择：当前项目及其子项目不可选
     # 父项目候选：排除自身和所有子孙项目（防环形引用）
     sub_ids = _collect_all_sub_project_ids(p.id)
     sub_ids.add(p.id)
-    parent_candidates = Project.query.filter(
-        ~Project.id.in_(sub_ids), Project.status == "open"
-    ).order_by(Project.name.asc()).all()
+    company_id = int(p.company_id) if p.company_id else active_company_id()
+    parent_candidates = [
+        item
+        for item in company_projects(company_id)
+        if item.status == "open" and int(item.id) not in sub_ids
+    ]
     parent_members_map = {
         int(pp.id): [int(pm.user_id) for pm in ProjectMember.query.filter_by(project_id=pp.id).all()]
         for pp in parent_candidates
     }
-    admin_user_ids = _admin_user_ids()
+    admin_user_ids = {
+        int(u.id) for u in users if u.role == Role.ADMIN.value
+    }
     # 设置父项目下拉选项（必须在 validate_on_submit 之前）
     form.parent_project_id.choices = [(0, "（无——独立项目）")] + [(pp.id, pp.name) for pp in parent_candidates]
     # 计算父项目成员 ID
@@ -560,6 +577,52 @@ def project_detail(project_id: int):
         int(user_id): username
         for user_id, username in db.session.query(User.id, User.username).all()
     }
+    project_invoices = (
+        Invoice.query.filter(
+            db.or_(
+                Invoice.project_id == int(p.id),
+                Invoice.allocations.any(
+                    InvoiceAllocation.project_id == int(p.id)
+                ),
+            )
+        ).all()
+        if can_manage_outsourcing
+        else []
+    )
+    valid_project_invoices = [
+        inv
+        for inv in project_invoices
+        if inv.status in ("pending", "verified", "red_flushed")
+    ]
+    project_invoice_summary = {
+        "output_total": sum(
+            int(inv.total_cents or 0)
+            for inv in valid_project_invoices
+            if inv.direction == "output"
+        ),
+        "input_total": sum(
+            int(inv.total_cents or 0)
+            for inv in valid_project_invoices
+            if inv.direction == "input"
+        ),
+        "input_tax": sum(
+            int(inv.tax_amount_cents or 0)
+            for inv in valid_project_invoices
+            if inv.direction == "input" and inv.is_deductible
+        ),
+        "pending_count": sum(
+            1 for inv in project_invoices if inv.status == "pending"
+        ),
+    }
+    pending_invoice_tx_count = (
+        Transaction.query.filter(
+            Transaction.project_id == int(p.id),
+            Transaction.is_void.is_(False),
+            Transaction.invoice_status.in_(["pending_input", "pending_output"]),
+        ).count()
+        if can_manage_outsourcing
+        else 0
+    )
 
     tx_page = request.args.get("tx_page", 1, type=int) or 1
     tx_page = max(tx_page, 1)
@@ -954,7 +1017,8 @@ def project_detail(project_id: int):
     ).filter(ProjectActivityLog.project_id == p.id)
     if not can_manage_outsourcing:
         activity_logs_query = activity_logs_query.filter(
-            ~ProjectActivityLog.action.like("outsourcing.%")
+            ~ProjectActivityLog.action.like("outsourcing.%"),
+            ~ProjectActivityLog.action.like("invoice.%"),
         )
     activity_logs = (
         activity_logs_query.order_by(ProjectActivityLog.created_at.desc())
@@ -1082,6 +1146,8 @@ def project_detail(project_id: int):
         can_manage_fund_pool=can_pay_for_project(int(p.id)),
         can_manage_outsourcing=can_manage_outsourcing,
         outsourcing_summary=outsourcing_summary,
+        project_invoice_summary=project_invoice_summary,
+        pending_invoice_tx_count=pending_invoice_tx_count,
         fund_account_label=fund_account_label,
         is_admin=is_admin(),
     )

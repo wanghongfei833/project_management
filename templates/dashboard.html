@@ -547,7 +547,9 @@
     <div>
       <div class="dashboard-eyebrow">Project Ledger · 经营总览</div>
       <h1 class="dashboard-title">仪表盘</h1>
-      <div class="dashboard-subtitle">快速查看资金、回款、待办和项目经营情况。</div>
+      <div class="dashboard-subtitle">
+        {% if active_company %}{{ active_company.name }} · {% endif %}快速查看资金、回款、待办和项目经营情况。
+      </div>
     </div>
     <div class="dashboard-actions">
       <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.projects_new') }}"><i class="bi bi-plus-lg me-1"></i>新建项目</a>

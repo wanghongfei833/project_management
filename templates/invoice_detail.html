@@ -1,0 +1,264 @@
+{% extends "base.html" %}
+{% block title %}发票 {{ invoice.invoice_number }} - {{ company.short_name }}{% endblock %}
+{% block content %}
+<style>
+  .invoice-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .7rem;
+  }
+  .invoice-detail-stat {
+    padding: .8rem;
+    border: 1px solid #e5eaf0;
+    border-radius: 10px;
+    background: #fbfcfd;
+  }
+  .invoice-detail-stat .label { color: #7a8694; font-size: .7rem; font-weight: 650; }
+  .invoice-detail-stat .value { margin-top: .2rem; color: #263647; font-size: 1rem; font-weight: 750; }
+  .invoice-attachment-img { width: 100%; height: 130px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8ef; }
+  @media (max-width: 991.98px) { .invoice-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">
+      <a class="text-decoration-none" href="{{ url_for('main.invoices_list') }}">
+        <i class="bi bi-arrow-left me-1"></i>发票台账
+      </a>
+      · {{ company.name }}
+    </div>
+    <h1 class="h4 mb-1">
+      {{ direction_labels.get(invoice.direction, invoice.direction) }}
+      <span class="text-muted fs-6">No. {{ invoice.invoice_number }}</span>
+      {% if invoice.is_red %}<span class="badge text-bg-dark ms-1">红字发票</span>{% endif %}
+    </h1>
+    <div class="d-flex gap-2 align-items-center flex-wrap">
+      <span class="badge text-bg-light border">{{ type_labels.get(invoice.invoice_type, invoice.invoice_type) }}</span>
+      <span class="badge {% if invoice.status == 'verified' %}text-bg-success{% elif invoice.status == 'pending' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">
+        {{ status_labels.get(invoice.status, invoice.status) }}
+      </span>
+      {% if invoice.direction == 'input' and invoice.is_deductible %}
+        <span class="badge text-bg-info">可抵扣进项</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="d-flex gap-2 flex-wrap">
+    {% if invoice.status != 'verified' and invoice.status != 'cancelled' and invoice.status != 'red_flushed' %}
+      <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoice_edit', invoice_id=invoice.id) }}">编辑</a>
+    {% endif %}
+    {% if invoice.status == 'pending' %}
+      <form method="post" action="{{ url_for('main.invoice_verify', invoice_id=invoice.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-success" type="submit"><i class="bi bi-check2-circle me-1"></i>核验通过</button>
+      </form>
+      <form method="post" action="{{ url_for('main.invoice_reject', invoice_id=invoice.id) }}" onsubmit="return confirm('确认驳回该发票？');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-danger" type="submit">驳回</button>
+      </form>
+    {% endif %}
+    {% if invoice.status not in ('cancelled', 'red_flushed') and not invoice.is_red and not invoice.allocations %}
+      <form method="post" action="{{ url_for('main.invoice_cancel', invoice_id=invoice.id) }}" onsubmit="return confirm('确认作废该发票？');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-secondary" type="submit">作废</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <div class="invoice-detail-grid mb-3">
+      <div class="invoice-detail-stat">
+        <div class="label">未税金额</div>
+        <div class="value">¥ {{ invoice.amount_excl_tax_cents|money }}</div>
+      </div>
+      <div class="invoice-detail-stat">
+        <div class="label">税率</div>
+        <div class="value">{{ (invoice.tax_rate * 100)|round(2) }}%</div>
+      </div>
+      <div class="invoice-detail-stat">
+        <div class="label">税额</div>
+        <div class="value">¥ {{ invoice.tax_amount_cents|money }}</div>
+      </div>
+      <div class="invoice-detail-stat">
+        <div class="label">价税合计</div>
+        <div class="value">¥ {{ invoice.total_cents|money }}</div>
+      </div>
+    </div>
+    <div class="row g-3 small">
+      <div class="col-md-3"><span class="text-muted">开票日期：</span>{{ invoice.issue_date }}</div>
+      <div class="col-md-3"><span class="text-muted">发票代码：</span>{{ invoice.invoice_code or '—' }}</div>
+      <div class="col-md-3"><span class="text-muted">关联项目：</span>
+        {% if invoice.project %}
+          <a class="text-decoration-none" href="{{ url_for('main.project_detail', project_id=invoice.project.id) }}">{{ invoice.project.name }}</a>
+        {% else %}—{% endif %}
+      </div>
+      <div class="col-md-3"><span class="text-muted">关联外包项：</span>{{ invoice.outsourcing_item.title if invoice.outsourcing_item else '—' }}</div>
+      <div class="col-md-6"><span class="text-muted">销售方：</span>{{ invoice.seller_name or '—' }} {% if invoice.seller_tax_no %}<span class="text-muted">（{{ invoice.seller_tax_no }}）</span>{% endif %}</div>
+      <div class="col-md-6"><span class="text-muted">购买方：</span>{{ invoice.buyer_name or '—' }} {% if invoice.buyer_tax_no %}<span class="text-muted">（{{ invoice.buyer_tax_no }}）</span>{% endif %}</div>
+      <div class="col-12"><span class="text-muted">摘要：</span>{{ invoice.description or '—' }}</div>
+      {% if invoice.note %}<div class="col-12"><span class="text-muted">备注：</span>{{ invoice.note }}</div>{% endif %}
+      {% if invoice.original_invoice %}
+        <div class="col-12">
+          <span class="text-muted">原发票：</span>
+          <a href="{{ url_for('main.invoice_detail', invoice_id=invoice.original_invoice.id) }}">No. {{ invoice.original_invoice.invoice_number }}</a>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-7">
+    <div class="card shadow-sm h-100">
+      <div class="card-header fw-semibold">发票附件（{{ invoice.attachments|length }}）</div>
+      <div class="card-body">
+        {% if invoice.attachments %}
+          <div class="row g-2">
+            {% for att in invoice.attachments %}
+              <div class="col-6 col-md-4">
+                {% if att.filename.lower().endswith(('.png','.jpg','.jpeg','.webp','.gif','.bmp')) %}
+                  <a href="{{ url_for('main.invoice_file', filename=att.stored_path) }}" target="_blank">
+                    <img class="invoice-attachment-img" src="{{ url_for('main.invoice_file', filename=att.stored_path) }}" alt="">
+                  </a>
+                {% else %}
+                  <a class="btn btn-outline-secondary btn-sm w-100" href="{{ url_for('main.invoice_file', filename=att.stored_path) }}" target="_blank">
+                    <i class="bi bi-file-earmark-text me-1"></i>{{ att.filename }}
+                  </a>
+                {% endif %}
+                <div class="small text-truncate mt-1" title="{{ att.filename }}">{{ att.filename }}</div>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="text-muted small">暂无发票原文件。</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card shadow-sm h-100">
+      <div class="card-header fw-semibold">发票状态操作</div>
+      <div class="card-body">
+        <div class="small text-muted mb-2">
+          已归集金额：<strong>¥ {{ allocated_cents|money }}</strong>
+          · 可继续归集：<strong>¥ {{ remaining_allocatable|money }}</strong>
+        </div>
+        {% if invoice.status == 'verified' and not invoice.is_red %}
+          <div class="alert alert-warning small py-2">
+            已核验发票不能直接修改。如需冲销，请生成红字发票并保留原发票记录。
+          </div>
+          <form method="post" action="{{ url_for('main.invoice_red_flush', invoice_id=invoice.id) }}" class="row g-2"
+                onsubmit="return confirm('确认生成红字发票并冲销原发票？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-md-6">
+              <label class="form-label small">红字发票号码</label>
+              <input class="form-control form-control-sm" name="red_invoice_number" required>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">红冲日期</label>
+              <input class="form-control form-control-sm" type="date" name="red_issue_date">
+            </div>
+            <div class="col-12">
+              <input class="form-control form-control-sm" name="red_note" placeholder="红冲原因（可选）">
+            </div>
+            <div class="col-12">
+              <button class="btn btn-sm btn-outline-danger" type="submit">生成红字发票</button>
+            </div>
+          </form>
+        {% elif invoice.status == 'pending' %}
+          <div class="small text-muted">待财务核验发票号码、金额、税额和归属。</div>
+        {% elif invoice.is_red %}
+          <div class="alert alert-secondary small py-2 mb-0">这是红字发票，已用负数金额冲销原发票。</div>
+        {% else %}
+          <div class="small text-muted">当前状态：{{ status_labels.get(invoice.status, invoice.status) }}</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-header fw-semibold">业务归集记录（{{ invoice.allocations|length }}）</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>项目</th>
+          <th>流水</th>
+          <th>外包项</th>
+          <th class="text-end">未税金额</th>
+          <th class="text-end">税额</th>
+          <th class="text-end">价税合计</th>
+          <th>备注</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for allocation in invoice.allocations %}
+          <tr>
+            <td>
+              {% if allocation.project %}
+                <a class="text-decoration-none" href="{{ url_for('main.project_detail', project_id=allocation.project.id) }}">{{ allocation.project.name }}</a>
+              {% else %}—{% endif %}
+            </td>
+            <td>
+              {% if allocation.transaction %}
+                #{{ allocation.transaction.id }} · {{ allocation.transaction.occur_date }}
+                <div class="cell-sub text-truncate" style="max-width:220px;">{{ allocation.transaction.counterparty or '—' }}{% if allocation.transaction.note %} · {{ allocation.transaction.note }}{% endif %}</div>
+              {% else %}—{% endif %}
+            </td>
+            <td>{{ allocation.outsourcing_item.title if allocation.outsourcing_item else '—' }}</td>
+            <td class="text-end">¥ {{ allocation.amount_excl_tax_cents|money }}</td>
+            <td class="text-end">¥ {{ allocation.tax_amount_cents|money }}</td>
+            <td class="text-end fw-semibold">¥ {{ allocation.total_cents|money }}</td>
+            <td class="small text-muted">{{ allocation.note or '—' }}</td>
+            <td class="text-end">
+              {% if invoice.status not in ('rejected', 'cancelled') and not invoice.is_red %}
+                <form method="post" action="{{ url_for('main.invoice_allocation_delete', invoice_id=invoice.id, allocation_id=allocation.id) }}"
+                      onsubmit="return confirm('解除该归集记录？原流水仍保留。');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-secondary py-0" type="submit">解除</button>
+                </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="8" class="text-center text-muted py-3">尚未关联项目、流水或外包项</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if invoice.status not in ('rejected', 'cancelled') and not invoice.is_red and remaining_allocatable > 0 %}
+  <div class="card shadow-sm">
+    <div class="card-header fw-semibold">新增业务归集</div>
+    <div class="card-body">
+      <form method="post" action="{{ url_for('main.invoice_allocation_add', invoice_id=invoice.id) }}" class="row g-2 align-items-end">
+        {{ allocation_form.hidden_tag() }}
+        <div class="col-md-3">
+          <label class="form-label small">关联项目</label>
+          {{ allocation_form.project_id(class="form-select form-select-sm") }}
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small">关联流水（可选）</label>
+          {{ allocation_form.transaction_id(class="form-select form-select-sm") }}
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small">外包项（可选）</label>
+          {{ allocation_form.outsourcing_item_id(class="form-select form-select-sm") }}
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small">本次归集金额</label>
+          {{ allocation_form.total_yuan(class="form-control form-control-sm", value=cents_to_yuan(remaining_allocatable)) }}
+        </div>
+        <div class="col-md-1">
+          <button class="btn btn-sm btn-primary w-100" type="submit">归集</button>
+        </div>
+      </form>
+      <div class="form-text">一张发票可以拆分归集到多笔流水或多个项目，所有归集金额合计不能超过发票价税合计。</div>
+    </div>
+  </div>
+{% endif %}
+{% endblock %}

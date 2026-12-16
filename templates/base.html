@@ -439,7 +439,16 @@
             {% if can_finance %}
               <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.finance_page' %}active{% endif %}" href="{{ url_for('main.finance_page') }}">财务{% if pay_todo_count %}<span class="badge rounded-pill text-bg-info ms-1">{{ pay_todo_count }}</span>{% endif %}</a></li>
             {% endif %}
+            {% if can_company_finance %}
+              <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.invoices_list','main.invoices_new','main.invoice_detail','main.invoice_edit'] %}active{% endif %}" href="{{ url_for('main.invoices_list') }}">发票</a></li>
+              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_finance_page' %}active{% endif %}" href="{{ url_for('main.company_finance_page') }}">利润</a></li>
+              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_dividends_page' %}active{% endif %}" href="{{ url_for('main.company_dividends_page') }}">分红</a></li>
+            {% endif %}
             {% if is_admin %}
+              {% if can_manage_companies %}
+                <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.companies_admin' %}active{% endif %}" href="{{ url_for('main.companies_admin') }}">公司</a></li>
+                <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.company_group_report','main.company_intercompany_page'] %}active{% endif %}" href="{{ url_for('main.company_group_report') }}">集团</a></li>
+              {% endif %}
               {% if is_super_admin %}
                 <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.project_links_admin' %}active{% endif %}" href="{{ url_for('main.project_links_admin') }}">关联</a></li>
               {% endif %}
@@ -449,7 +458,32 @@
             {% endif %}
           </ul>
           <div class="d-flex align-items-center gap-3">
-            <span class="company-name">成都星瞳科技有限责任公司</span>
+            {% if accessible_companies|length > 1 %}
+              <div class="dropdown">
+                <button class="btn btn-outline-light btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                  <i class="bi bi-buildings me-1"></i>{{ active_company.short_name if active_company else '选择公司' }}
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                  {% for company in accessible_companies %}
+                    <li>
+                      <form method="post" action="{{ url_for('main.switch_company') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="company_id" value="{{ company.id }}">
+                        <input type="hidden" name="next" value="{{ request.full_path }}">
+                        <button type="submit" class="dropdown-item {% if active_company and company.id == active_company.id %}active{% endif %}">
+                          {{ company.name }}
+                          <span class="small text-muted ms-1">{% if company.taxpayer_type == 'general' %}一般纳税人{% else %}小规模{% endif %}</span>
+                        </button>
+                      </form>
+                    </li>
+                  {% endfor %}
+                </ul>
+              </div>
+            {% elif active_company %}
+              <span class="company-name">{{ active_company.name }}</span>
+            {% else %}
+              <span class="company-name">未分配公司</span>
+            {% endif %}
             <span class="text-light small"><i class="bi bi-person-circle me-1"></i>{{ current_user.username }}</span>
             <div class="dropdown">
               <button class="btn btn-outline-light btn-sm dropdown-toggle px-3" type="button" data-bs-toggle="dropdown" aria-expanded="false">

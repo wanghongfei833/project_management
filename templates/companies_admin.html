@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}公司管理 - 项目账本{% endblock %}
+{% block content %}
+  <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+    <div>
+      <h1 class="h4 mb-1"><i class="bi bi-buildings me-1"></i>公司主体与访问权限</h1>
+      <div class="text-muted small">只有平台管理员可以修改公司资料、税务档案以及用户可访问的公司。</div>
+    </div>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.company_group_report') }}">集团合并视图</a>
+  </div>
+
+  {% for company in companies %}
+    {% set profile = tax_profiles.get(company.id) %}
+    <section class="card shadow-sm mb-4">
+      <div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">
+        <div>
+          <div class="fw-semibold">{{ company.name }}</div>
+          <div class="small text-muted">
+            {{ company.short_name }} ·
+            {% if company.taxpayer_type == 'general' %}一般纳税人{% else %}小规模纳税人{% endif %}
+            {% if company.is_default %} · 默认公司{% endif %}
+          </div>
+        </div>
+        <span class="badge {% if company.is_active %}text-bg-success{% else %}text-bg-secondary{% endif %}">
+          {{ '启用中' if company.is_active else '已停用' }}
+        </span>
+      </div>
+      <div class="card-body">
+        <details class="mb-3">
+          <summary class="fw-semibold small">公司资料与税务档案</summary>
+          <form method="post" action="{{ url_for('main.company_settings_update', company_id=company.id) }}" class="row g-2 mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-md-5">
+              <label class="form-label small">公司全称</label>
+              <input class="form-control form-control-sm" name="name" value="{{ company.name }}" required>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small">公司简称</label>
+              <input class="form-control form-control-sm" name="short_name" value="{{ company.short_name }}" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">税号</label>
+              <input class="form-control form-control-sm" name="tax_no" value="{{ company.tax_no or '' }}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">法定代表人</label>
+              <input class="form-control form-control-sm" name="legal_representative" value="{{ company.legal_representative or '' }}">
+            </div>
+            <div class="col-md-8">
+              <label class="form-label small">注册地址</label>
+              <input class="form-control form-control-sm" name="address" value="{{ company.address or '' }}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">电话</label>
+              <input class="form-control form-control-sm" name="phone" value="{{ company.phone or '' }}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">开户行</label>
+              <input class="form-control form-control-sm" name="bank_name" value="{{ company.bank_name or '' }}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">银行账号</label>
+              <input class="form-control form-control-sm" name="bank_account" value="{{ company.bank_account or '' }}">
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small">纳税人类型</label>
+              <select name="taxpayer_type" class="form-select form-select-sm">
+                <option value="small_scale" {% if company.taxpayer_type == 'small_scale' %}selected{% endif %}>小规模纳税人</option>
+                <option value="general" {% if company.taxpayer_type == 'general' %}selected{% endif %}>一般纳税人</option>
+              </select>
+            </div>
+            <div class="col-md-2">
+              <label class="form-label small">默认增值税率 %</label>
+              <input class="form-control form-control-sm" name="default_vat_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.default_vat_rate) }}">
+            </div>
+            <div class="col-md-2">
+              <label class="form-label small">企业所得税 %</label>
+              <input class="form-control form-control-sm" name="corporate_income_tax_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.corporate_income_tax_rate) }}">
+            </div>
+            <div class="col-md-2">
+              <label class="form-label small">附加税合计 %</label>
+              <input class="form-control form-control-sm" name="surtax_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.surtax_rate) }}">
+            </div>
+            <div class="col-md-2">
+              <label class="form-label small">分红个税 %</label>
+              <input class="form-control form-control-sm" name="dividend_tax_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.dividend_tax_rate) }}">
+            </div>
+            <div class="col-md-2">
+              <label class="form-label small">盈余公积 %</label>
+              <input class="form-control form-control-sm" name="statutory_reserve_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.statutory_reserve_rate) }}">
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small">税务档案生效日期</label>
+              <input class="form-control form-control-sm" name="effective_from" type="date" value="{{ profile.effective_from }}">
+            </div>
+            <div class="col-md-9">
+              <label class="form-label small">税务口径说明</label>
+              <input class="form-control form-control-sm" name="note" value="{{ profile.note or '' }}">
+            </div>
+            <div class="col-12">
+              <button class="btn btn-sm btn-primary" type="submit">保存公司资料与税务档案</button>
+            </div>
+          </form>
+        </details>
+
+        <div class="table-responsive">
+          <table class="table data-table align-middle mb-0">
+            <thead>
+              <tr><th>账号</th><th>全局角色</th><th>可访问该公司的角色</th></tr>
+            </thead>
+            <tbody>
+              {% for user in users %}
+                {% set membership = memberships.get((company.id, user.id)) %}
+                <tr>
+                  <td class="fw-semibold">{{ user.username }}</td>
+                  <td class="small text-muted">{{ '管理员' if user.role == 'admin' else '普通用户' }}</td>
+                  <td>
+                    <form method="post" action="{{ url_for('main.company_user_access_update', company_id=company.id, user_id=user.id) }}" class="d-flex align-items-center gap-2">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <select name="role" class="form-select form-select-sm" style="max-width:220px;" {% if user.username == 'admin' %}disabled{% endif %}>
+                        <option value="none" {% if not membership %}selected{% endif %}>无访问权限</option>
+                        <option value="member" {% if membership and membership.role == 'member' %}selected{% endif %}>普通成员</option>
+                        <option value="finance" {% if membership and membership.role == 'finance' %}selected{% endif %}>财务</option>
+                        <option value="company_admin" {% if membership and membership.role == 'company_admin' %}selected{% endif %}>公司管理员</option>
+                      </select>
+                      {% if user.username == 'admin' %}
+                        <span class="badge text-bg-primary">平台管理员默认可用</span>
+                      {% else %}
+                        <button class="btn btn-sm btn-outline-primary py-0" type="submit">保存权限</button>
+                      {% endif %}
+                    </form>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  {% endfor %}
+{% endblock %}

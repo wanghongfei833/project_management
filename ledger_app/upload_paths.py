@@ -15,6 +15,8 @@ ALLOWED_SUFFIXES = frozenset(
         ".webp",
         ".bmp",
         ".pdf",
+        ".ofd",
+        ".xml",
         ".doc",
         ".docx",
         ".xls",
@@ -71,3 +73,14 @@ def fund_transfer_attachment_relpath(
     suffix = attachment_disk_suffix(display_name)
     d = digest_hex[:16]
     return f"projects/{int(project_id)}/fund-transfers/ft{int(transfer_id)}_{d}{suffix}"
+
+
+def invoice_attachment_relpath(
+    company_id: int, invoice_id: int, digest_hex: str, display_name: str
+) -> str:
+    suffix = attachment_disk_suffix(display_name)
+    d = digest_hex[:16]
+    return (
+        f"companies/{int(company_id)}/invoices/"
+        f"i{int(invoice_id)}_{d}{suffix}"
+    )

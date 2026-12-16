@@ -45,6 +45,7 @@ from .services.approval_flow import (
     approval_view,
     build_approval_states,
 )
+from .services.companies import get_active_company
 from .services.fund_pool import fund_account_label
 from .utils import format_cents
 
@@ -146,11 +147,23 @@ def _usernames(user_ids) -> dict[int, str]:
 
 
 def _member_project_ids(user_id: int) -> set[int]:
-    rows = (
+    query = (
         db.session.query(ProjectMember.project_id)
+        .join(Project, Project.id == ProjectMember.project_id)
         .filter(ProjectMember.user_id == user_id)
-        .all()
     )
+    active_company = get_active_company()
+    if active_company is not None:
+        if active_company.is_default:
+            query = query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            query = query.filter(Project.company_id == int(active_company.id))
+    rows = query.all()
     return {int(r[0]) for r in rows}
 
 
@@ -180,19 +193,34 @@ def pending_items_for_user(user_id: int, *, is_admin_user: bool) -> list[Pending
             User.id, User.username
         ).all()
     }
+    active_company = get_active_company()
+    project_query = db.session.query(Project.id, Project.leader_user_id)
+    if active_company is not None:
+        if active_company.is_default:
+            project_query = project_query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            project_query = project_query.filter(
+                Project.company_id == int(active_company.id)
+            )
     leaders = {
         int(pid): (int(lid) if lid else None)
-        for pid, lid in db.session.query(Project.id, Project.leader_user_id).all()
+        for pid, lid in project_query.all()
     }
+    company_project_ids = set(leaders)
     leader_pids = {pid for pid, lid in leaders.items() if lid == uid}
     my_project_ids = (
-        None if is_admin_user else (_member_project_ids(uid) | leader_pids)
+        company_project_ids
+        if is_admin_user
+        else (_member_project_ids(uid) | leader_pids)
     )
 
     def in_scope(project_id) -> bool:
-        if is_admin_user:
-            return True
-        return my_project_ids is not None and int(project_id) in my_project_ids
+        return int(project_id) in my_project_ids
 
     def view_for(request_type: str, req, project_id: int, states) -> ApprovalView:
         return approval_view(

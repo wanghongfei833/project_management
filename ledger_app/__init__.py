@@ -122,10 +122,42 @@ def create_app():
     def inject_nav_flags():
         from flask import g
         from flask_login import current_user
+        from .services.companies import (
+            accessible_companies,
+            can_access_company_finance,
+            can_manage_company_access,
+            get_active_company,
+        )
         from .services.projects import project_status_label
 
+        authenticated = bool(
+            getattr(current_user, "is_authenticated", False)
+        )
+        active_company = (
+            getattr(g, "active_company", None)
+            or (get_active_company() if authenticated else None)
+        )
+        can_company_finance = bool(
+            authenticated
+            and active_company is not None
+            and can_access_company_finance(
+                current_user, int(active_company.id)
+            )
+        )
         return {
             "project_status_label": project_status_label,
+            "active_company": active_company,
+            "accessible_companies": (
+                accessible_companies(current_user)
+                if authenticated
+                else []
+            ),
+            "can_manage_companies": (
+                can_manage_company_access(current_user)
+                if authenticated
+                else False
+            ),
+            "can_company_finance": can_company_finance,
             "is_admin": getattr(current_user, "role", None) == Role.ADMIN.value,
             "is_super_admin": bool(
                 getattr(current_user, "is_authenticated", False)

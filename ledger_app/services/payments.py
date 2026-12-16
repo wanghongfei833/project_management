@@ -11,10 +11,16 @@ from datetime import datetime, timezone
 
 from flask import url_for
 from flask_login import current_user
+from sqlalchemy import or_
 
 from ..extensions import db
 from ..models import Project, ProjectMember, Role, Transaction, TransactionType, User
 from .access import is_admin
+from .companies import (
+    get_active_company,
+    user_can_access_company,
+    user_company_role,
+)
 
 PAYMENT_PENDING = "pending"
 PAYMENT_APPROVED = "approved"
@@ -47,12 +53,30 @@ def can_finance_user(user: User | None) -> bool:
         if not getattr(current_user, "is_authenticated", False):
             return False
         user = current_user
-    if _is_admin_user(user) or bool(getattr(user, "is_finance", False)):
+    if _is_admin_user(user):
         return True
+    active_company = get_active_company()
+    if active_company is not None:
+        company_role = user_company_role(user, int(active_company.id))
+        if company_role in ("company_admin", "finance"):
+            return True
+    if bool(getattr(user, "is_finance", False)):
+        return True
+    query = Project.query.filter(Project.leader_user_id == int(user.id))
+    if active_company is not None:
+        if active_company.is_default:
+            query = query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            query = query.filter(
+                Project.company_id == int(active_company.id)
+            )
     return (
-        db.session.query(Project.id)
-        .filter(Project.leader_user_id == int(user.id))
-        .first()
+        query.first()
         is not None
     )
 
@@ -73,17 +97,100 @@ def can_pay_for_project(project_id: int | None, user: User | None = None) -> boo
         if not getattr(current_user, "is_authenticated", False):
             return False
         user = current_user
-    if _is_admin_user(user) or bool(getattr(user, "is_finance", False)):
+    project = db.session.get(Project, int(project_id))
+    if project is None:
+        return False
+    if _is_admin_user(user):
+        return True
+    company_id = int(project.company_id) if project.company_id else None
+    if company_id is not None:
+        if not user_can_access_company(user, company_id):
+            return False
+        company_role = user_company_role(user, company_id)
+        if company_role in ("company_admin", "finance"):
+            return True
+    if bool(getattr(user, "is_finance", False)):
         return True
     return (
-        db.session.query(Project.id)
-        .filter(
-            Project.id == int(project_id),
-            Project.leader_user_id == int(user.id),
-        )
-        .first()
-        is not None
+        int(project.leader_user_id or 0) == int(user.id)
     )
+
+
+def _company_project_ids() -> set[int]:
+    active_company = get_active_company()
+    if active_company is None:
+        return set()
+    query = db.session.query(Project.id)
+    if active_company.is_default:
+        query = query.filter(
+            or_(
+                Project.company_id == int(active_company.id),
+                Project.company_id.is_(None),
+            )
+        )
+    else:
+        query = query.filter(
+            Project.company_id == int(active_company.id)
+        )
+    return {
+        int(pid)
+        for (pid,) in query.all()
+    }
+
+
+def _member_project_ids(user: User) -> set[int]:
+    """用户作为项目成员可见的项目。"""
+    user_id = int(user.id)
+    active_company = get_active_company()
+    query = (
+        db.session.query(ProjectMember.project_id)
+        .join(Project, Project.id == ProjectMember.project_id)
+        .filter(ProjectMember.user_id == user_id)
+    )
+    if active_company is not None:
+        if active_company.is_default:
+            query = query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            query = query.filter(
+                Project.company_id == int(active_company.id)
+            )
+    return {int(pid) for (pid,) in query.all()}
+
+
+def finance_project_ids(user: User) -> set[int]:
+    """当前公司财务工作区范围。"""
+    active_company = get_active_company()
+    if active_company is None:
+        return set()
+    company_projects = _company_project_ids()
+    if (
+        _is_admin_user(user)
+        or bool(getattr(user, "is_finance", False))
+        or user_company_role(user, int(active_company.id))
+        in ("company_admin", "finance")
+    ):
+        return company_projects
+    leader_query = db.session.query(Project.id).filter(
+        Project.leader_user_id == int(user.id)
+    )
+    if active_company.is_default:
+        leader_query = leader_query.filter(
+            or_(
+                Project.company_id == int(active_company.id),
+                Project.company_id.is_(None),
+            )
+        )
+    else:
+        leader_query = leader_query.filter(
+            Project.company_id == int(active_company.id)
+        )
+    leaders = {int(pid) for (pid,) in leader_query.all()}
+    return leaders
 
 
 @dataclass(frozen=True)
@@ -97,29 +204,6 @@ class PayTodo:
     requester: str
     created_at: datetime | None
     url: str
-
-
-def _member_project_ids(user: User) -> set[int]:
-    """用户作为项目成员可见的项目。"""
-    user_id = int(user.id)
-    return {
-        int(pid)
-        for (pid,) in db.session.query(ProjectMember.project_id)
-        .filter(ProjectMember.user_id == user_id)
-        .all()
-    }
-
-
-def finance_project_ids(user: User) -> set[int] | None:
-    """财务工作区范围；None 表示全部项目。"""
-    if _is_admin_user(user) or bool(getattr(user, "is_finance", False)):
-        return None
-    return {
-        int(pid)
-        for (pid,) in db.session.query(Project.id)
-        .filter(Project.leader_user_id == int(user.id))
-        .all()
-    }
 
 
 def _qs(*filters, scope=None):

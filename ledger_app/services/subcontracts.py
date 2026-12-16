@@ -110,6 +110,12 @@ def project_link_summary(project_id: int) -> ProjectLinkSummary:
         child = db.session.get(Project, int(link.child_project_id))
         if child is None:
             continue
+        if (
+            project.company_id
+            and child.company_id
+            and int(project.company_id) != int(child.company_id)
+        ):
+            continue
         child_contract = base_project_receivable_cents(int(child.id))
         child_received = project_received_cents(int(child.id))
         children.append(
@@ -173,6 +179,16 @@ def attach_project_link(
         raise ValueError("项目不存在")
     if int(parent.id) == int(child.id):
         raise ValueError("项目不能关联自身")
+    if (
+        parent.company_id
+        and child.company_id
+        and int(parent.company_id) != int(child.company_id)
+    ):
+        raise ValueError("不能关联不同公司的项目")
+    if parent.company_id and not child.company_id:
+        child.company_id = int(parent.company_id)
+    elif child.company_id and not parent.company_id:
+        parent.company_id = int(child.company_id)
     if active_parent_link(int(child.id)) is not None:
         raise ValueError("该子项目已经存在生效中的父项目关联")
     if would_create_link_cycle(int(parent.id), int(child.id)):

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}公司间交易 - 项目账本{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <h1 class="h4 mb-1"><i class="bi bi-arrow-left-right me-1"></i>公司间转包与关联交易</h1>
+    <div class="text-muted small">
+      用于集团合并抵消。这里只登记两家公司的内部交易关系，不自动生成两家公司的银行流水或发票。
+    </div>
+  </div>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.company_group_report') }}">查看集团合并报表</a>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">登记公司间交易</div>
+  <div class="card-body">
+    <form method="post" class="row g-2 align-items-end">
+      {{ form.hidden_tag() }}
+      <div class="col-md-3">
+        <label class="form-label small">{{ form.from_company_id.label.text }}</label>
+        {{ form.from_company_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ form.to_company_id.label.text }}</label>
+        {{ form.to_company_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ form.from_project_id.label.text }}</label>
+        {{ form.from_project_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ form.to_project_id.label.text }}</label>
+        {{ form.to_project_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small">{{ form.title.label.text }}</label>
+        {{ form.title(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ form.amount_yuan.label.text }}</label>
+        {{ form.amount_yuan(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ form.occur_date.label.text }}</label>
+        {{ form.occur_date(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ form.status.label.text }}</label>
+        {{ form.status(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-sm btn-primary w-100" type="submit">登记关联交易</button>
+      </div>
+      <div class="col-12">
+        {{ form.note(class="form-control form-control-sm", rows="2", placeholder="关联交易说明（可选）") }}
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold">公司间交易记录</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr><th>日期</th><th>采购/付款公司</th><th>提供/收款公司</th><th>关联交易内容</th><th class="text-end">金额</th><th>状态</th><th>备注</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for record in records %}
+          <tr>
+            <td class="text-nowrap">{{ record.occur_date }}</td>
+            <td>{{ record.from_company.name if record.from_company else '—' }}{% if record.from_project %}<div class="cell-sub">{{ record.from_project.name }}</div>{% endif %}</td>
+            <td>{{ record.to_company.name if record.to_company else '—' }}{% if record.to_project %}<div class="cell-sub">{{ record.to_project.name }}</div>{% endif %}</td>
+            <td class="fw-semibold">{{ record.title }}</td>
+            <td class="text-end">¥ {{ record.amount_cents|money }}</td>
+            <td>
+              <span class="badge {% if record.status == 'settled' %}text-bg-success{% elif record.status == 'planned' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">
+                {{ {'settled':'已结算','planned':'计划中','cancelled':'已取消'}.get(record.status, record.status) }}
+              </span>
+            </td>
+            <td class="small text-muted">{{ record.note or '—' }}</td>
+            <td class="text-end">
+              {% if record.status != 'cancelled' %}
+                <form method="post" action="{{ url_for('main.company_intercompany_cancel', record_id=record.id) }}" onsubmit="return confirm('确认取消该关联交易？');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-secondary py-0" type="submit">取消</button>
+                </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="8" class="text-center text-muted py-4">暂无公司间交易</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

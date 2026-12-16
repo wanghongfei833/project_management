@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}集团合并视图 - 项目账本{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <h1 class="h4 mb-1"><i class="bi bi-diagram-3 me-1"></i>集团合并经营视图</h1>
+    <div class="text-muted small">各公司仍独立核算；这里仅汇总经营数据，并按已登记的公司间交易做管理口径抵消。</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.company_intercompany_page') }}">管理公司间交易</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.companies_admin') }}">公司管理</a>
+  </div>
+</div>
+
+<form method="get" class="card shadow-sm mb-3">
+  <div class="card-body py-2 d-flex align-items-end gap-2 flex-wrap">
+    <div><label class="form-label small text-muted mb-1">开始</label><input type="date" name="start" class="form-control form-control-sm" value="{{ start_date }}"></div>
+    <div><label class="form-label small text-muted mb-1">结束</label><input type="date" name="end" class="form-control form-control-sm" value="{{ end_date }}"></div>
+    <button class="btn btn-sm btn-primary" type="submit">重新计算</button>
+  </div>
+</form>
+
+<div class="row g-3 mb-4">
+  <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="small text-muted">合并收入（不含税）</div><div class="h5 mt-1 mb-0">¥ {{ totals.revenue_ex_vat|money }}</div><div class="small text-muted">抵消前 ¥{{ (totals.revenue_ex_vat + totals.intercompany_total)|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="small text-muted">合并成本（不含税）</div><div class="h5 mt-1 mb-0">¥ {{ totals.cost_ex_vat|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="small text-muted">集团税后净利润</div><div class="h5 mt-1 mb-0 text-success">¥ {{ totals.net_profit|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="small text-muted">内部交易抵消</div><div class="h5 mt-1 mb-0 text-primary">¥ {{ totals.intercompany_total|money }}</div></div></div></div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">各公司经营结果</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>公司</th><th>纳税人类型</th>
+          <th class="text-end">不含税收入</th>
+          <th class="text-end">计税成本</th>
+          <th class="text-end">估算增值税</th>
+          <th class="text-end">税前利润</th>
+          <th class="text-end">税后利润</th>
+          <th class="text-end">可分配利润</th>
+          <th class="text-end">现金利润</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for report in reports %}
+          <tr>
+            <td class="fw-semibold">{{ report.company.name }}</td>
+            <td>{{ '一般纳税人' if report.tax_profile.taxpayer_type == 'general' else '小规模' }}</td>
+            <td class="text-end">¥ {{ report.revenue_ex_vat_cents|money }}</td>
+            <td class="text-end">¥ {{ report.cost_ex_vat_cents|money }}</td>
+            <td class="text-end">¥ {{ report.vat_payable_cents|money }}</td>
+            <td class="text-end">¥ {{ report.profit_before_cit_cents|money }}</td>
+            <td class="text-end fw-semibold {% if report.net_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ report.net_profit_cents|money }}</td>
+            <td class="text-end">¥ {{ report.distributable_profit_cents|money }}</td>
+            <td class="text-end">¥ {{ report.cash_profit_cents|money }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold">本期参与抵消的公司间交易（{{ records|length }}）</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead><tr><th>日期</th><th>采购/付款公司</th><th>提供/收款公司</th><th>内容</th><th class="text-end">抵消金额</th><th>状态</th></tr></thead>
+      <tbody>
+        {% for record in records %}
+          <tr>
+            <td>{{ record.occur_date }}</td>
+            <td>{{ record.from_company.name if record.from_company else '—' }}</td>
+            <td>{{ record.to_company.name if record.to_company else '—' }}</td>
+            <td>{{ record.title }}</td>
+            <td class="text-end">¥ {{ record.amount_cents|money }}</td>
+            <td>{{ '已结算' if record.status == 'settled' else record.status }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="6" class="text-center text-muted py-3">本期没有已结算的公司间交易</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

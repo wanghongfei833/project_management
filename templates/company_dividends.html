@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+{% block title %}分红与到手核算 - {{ company.short_name }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">{{ company.name }}</div>
+    <h1 class="h4 mb-1"><i class="bi bi-cash-coin me-1"></i>分红与到手核算</h1>
+    <div class="text-muted small">区分项目提成/奖金与公司股东分红；记录税前、代扣税、实际到手和实际发放。</div>
+  </div>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.company_finance_page', start=start_date.isoformat(), end=end_date.isoformat()) }}">查看利润核算</a>
+</div>
+
+<form method="get" class="card shadow-sm mb-3">
+  <div class="card-body py-2 d-flex align-items-end gap-2 flex-wrap">
+    <div>
+      <label class="form-label small text-muted mb-1">利润期间开始</label>
+      <input type="date" name="start" class="form-control form-control-sm" value="{{ start_date }}">
+    </div>
+    <div>
+      <label class="form-label small text-muted mb-1">结束</label>
+      <input type="date" name="end" class="form-control form-control-sm" value="{{ end_date }}">
+    </div>
+    <button class="btn btn-sm btn-primary" type="submit">按期间计算</button>
+  </div>
+</form>
+
+<div class="row g-3 mb-4">
+  <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="small text-muted">税后利润</div><div class="h5 mb-0 mt-1">¥ {{ report.net_profit_cents|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="small text-muted">可分配利润</div><div class="h5 mb-0 mt-1 text-success">¥ {{ report.distributable_profit_cents|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="small text-muted">已宣告分红</div><div class="h5 mb-0 mt-1">¥ {{ report.declared_dividend_cents|money }}</div></div></div></div>
+  <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="small text-muted">剩余可分配</div><div class="h5 mb-0 mt-1 text-success">¥ {{ report.remaining_distributable_cents|money }}</div></div></div></div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">股东与持股比例</div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('main.company_shareholder_new') }}" class="row g-2 align-items-end mb-3">
+      {{ shareholder_form.hidden_tag() }}
+      <div class="col-md-2">
+        <label class="form-label small">{{ shareholder_form.name.label.text }}</label>
+        {{ shareholder_form.name(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">关联账号</label>
+        {{ shareholder_form.user_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ shareholder_form.share_ratio_percent.label.text }}</label>
+        {{ shareholder_form.share_ratio_percent(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ shareholder_form.effective_from.label.text }}</label>
+        {{ shareholder_form.effective_from(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ shareholder_form.effective_to.label.text }}</label>
+        {{ shareholder_form.effective_to(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-sm btn-primary w-100" type="submit">添加股东</button>
+      </div>
+    </form>
+    <div class="table-responsive">
+      <table class="table data-table align-middle mb-0">
+        <thead><tr><th>股东</th><th>系统账号</th><th class="text-end">持股比例</th><th>生效期间</th><th>备注</th><th></th></tr></thead>
+        <tbody>
+          {% for shareholder in shareholders %}
+            <tr>
+              <td class="fw-semibold">{{ shareholder.name }}</td>
+              <td>{{ shareholder.user.username if shareholder.user else '—' }}</td>
+              <td class="text-end">{{ (shareholder.share_ratio * 100)|round(4) }}%</td>
+              <td class="small text-muted">{{ shareholder.effective_from }} 至 {{ shareholder.effective_to or '长期' }}</td>
+              <td class="small text-muted">{{ shareholder.note or '—' }}</td>
+              <td class="text-end">
+                <form method="post" action="{{ url_for('main.company_shareholder_delete', shareholder_id=shareholder.id) }}" onsubmit="return confirm('确认删除该股东记录？');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-danger py-0" type="submit">删除</button>
+                </form>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="6" class="text-center text-muted py-3">尚未配置股东，需合计持股 100% 才能宣告股东分红</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-7">
+    <div class="card shadow-sm h-100">
+      <div class="card-header fw-semibold">宣告股东分红</div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('main.company_dividend_declare') }}" class="row g-2 align-items-end">
+          {{ declaration_form.hidden_tag() }}
+          <div class="col-md-3">
+            <label class="form-label small">期间开始</label>
+            {{ declaration_form.period_start(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small">期间结束</label>
+            {{ declaration_form.period_end(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small">期间说明</label>
+            {{ declaration_form.period_label(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small">本次分红总额</label>
+            {{ declaration_form.total_dividend_yuan(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-12">
+            <label class="form-label small">备注</label>
+            {{ declaration_form.note(class="form-control form-control-sm", rows="2") }}
+          </div>
+          <div class="col-12 d-flex justify-content-between align-items-center gap-2">
+            <span class="small text-muted">系统按有效持股比例拆分到股东，并按个税率自动计算代扣税和到手金额。</span>
+            <button class="btn btn-sm btn-success" type="submit">生成分红决议</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card shadow-sm h-100">
+      <div class="card-header fw-semibold">项目提成 / 奖金到手记录</div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('main.company_dividend_bonus') }}" class="row g-2 align-items-end">
+          {{ bonus_form.hidden_tag() }}
+          <div class="col-md-4">
+            <label class="form-label small">领取人</label>
+            {{ bonus_form.recipient_name(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small">税前金额</label>
+            {{ bonus_form.gross_yuan(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small">代扣税/税费</label>
+            {{ bonus_form.tax_yuan(class="form-control form-control-sm") }}
+          </div>
+          <div class="col-12">
+            {{ bonus_form.note(class="form-control form-control-sm", rows="2", placeholder="例如：某项目奖金、提成说明") }}
+          </div>
+          <div class="col-12 text-end">
+            <button class="btn btn-sm btn-outline-success" type="submit">添加到手记录</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold">分红决议与发放明细</div>
+  <div class="card-body">
+    {% for declaration in declarations %}
+      <div class="border rounded-3 p-3 mb-3">
+        <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+          <div>
+            <div class="fw-semibold">{{ declaration.period_label }}</div>
+            <div class="small text-muted">
+              {{ declaration.period_start }} 至 {{ declaration.period_end }} ·
+              宣告 ¥{{ declaration.total_dividend_cents|money }} ·
+              可分配利润 ¥{{ declaration.distributable_profit_cents|money }}
+            </div>
+          </div>
+          <span class="badge {% if declaration.status == 'paid' %}text-bg-success{% elif declaration.status == 'approved' %}text-bg-primary{% else %}text-bg-warning{% endif %}">
+            {{ {'planned':'待发放','approved':'部分发放','paid':'已发放','cancelled':'已取消'}.get(declaration.status, declaration.status) }}
+          </span>
+        </div>
+        <div class="table-responsive mt-2">
+          <table class="table data-table align-middle mb-0">
+            <thead>
+              <tr><th>类型</th><th>领取人</th><th class="text-end">税前金额</th><th class="text-end">代扣税</th><th class="text-end">实际到手</th><th>状态</th><th>发放凭证</th><th></th></tr>
+            </thead>
+            <tbody>
+              {% for payout in declaration.payouts %}
+                <tr>
+                  <td>{{ '股东分红' if payout.payout_type == 'shareholder_dividend' else '项目提成/奖金' }}</td>
+                  <td class="fw-semibold">{{ payout.recipient_name }}</td>
+                  <td class="text-end">¥ {{ payout.gross_cents|money }}</td>
+                  <td class="text-end">¥ {{ payout.tax_cents|money }}</td>
+                  <td class="text-end fw-semibold text-success">¥ {{ payout.net_cents|money }}</td>
+                  <td><span class="badge {% if payout.status == 'paid' %}text-bg-success{% else %}text-bg-warning{% endif %}">{{ '已发放' if payout.status == 'paid' else '待发放' }}</span></td>
+                  <td>
+                    {% if payout.voucher_path %}
+                      <a class="small" href="{{ url_for('main.company_dividend_voucher', payout_id=payout.id) }}" target="_blank">{{ payout.voucher_filename }}</a>
+                    {% else %}—{% endif %}
+                  </td>
+                  <td class="text-end">
+                    {% if payout.status != 'paid' %}
+                      <form method="post" action="{{ url_for('main.company_dividend_payout_pay', payout_id=payout.id) }}" enctype="multipart/form-data" class="d-flex gap-1 justify-content-end">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="file" name="voucher" class="form-control form-control-sm" style="max-width:150px;">
+                        <button class="btn btn-sm btn-success py-0" type="submit">确认发放</button>
+                      </form>
+                    {% else %}
+                      <span class="small text-muted">{{ payout.paid_at.strftime('%Y-%m-%d %H:%M') if payout.paid_at else '' }}</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% else %}
+      <div class="text-muted small">暂无股东分红决议。</div>
+    {% endfor %}
+
+    {% set bonus_payouts = payouts|selectattr('payout_type', 'equalto', 'project_bonus')|list %}
+    {% if bonus_payouts %}
+      <h2 class="h6 mt-4">项目提成 / 奖金发放记录</h2>
+      <div class="table-responsive">
+        <table class="table data-table align-middle mb-0">
+          <thead><tr><th>领取人</th><th class="text-end">税前</th><th class="text-end">代扣税</th><th class="text-end">实际到手</th><th>状态</th><th>备注</th><th></th></tr></thead>
+          <tbody>
+            {% for payout in bonus_payouts %}
+              <tr>
+                <td>{{ payout.recipient_name }}</td>
+                <td class="text-end">¥ {{ payout.gross_cents|money }}</td>
+                <td class="text-end">¥ {{ payout.tax_cents|money }}</td>
+                <td class="text-end fw-semibold">¥ {{ payout.net_cents|money }}</td>
+                <td>{{ '已发放' if payout.status == 'paid' else '待发放' }}</td>
+                <td class="small text-muted">{{ payout.note or '—' }}</td>
+                <td class="text-end">
+                  {% if payout.status != 'paid' %}
+                    <form method="post" action="{{ url_for('main.company_dividend_payout_pay', payout_id=payout.id) }}" class="d-flex gap-1 justify-content-end">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <button class="btn btn-sm btn-success py-0" type="submit">确认发放</button>
+                    </form>
+                  {% else %}
+                    <span class="small text-muted">已发放</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

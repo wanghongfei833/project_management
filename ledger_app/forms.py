@@ -263,6 +263,269 @@ class ProjectOutsourcingForm(FlaskForm):
     note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
 
 
+INVOICE_TAX_RATE_CHOICES = [
+    ("0", "0%"),
+    ("0.01", "1%"),
+    ("0.03", "3%"),
+    ("0.06", "6%"),
+    ("0.09", "9%"),
+    ("0.13", "13%"),
+]
+
+
+class InvoiceForm(FlaskForm):
+    direction = SelectField(
+        "发票方向",
+        choices=[("input", "进项发票（收到）"), ("output", "销项发票（开出）")],
+        validators=[DataRequired()],
+    )
+    project_id = SelectField(
+        "关联项目（可选）", coerce=int, default=0, choices=[]
+    )
+    invoice_type = SelectField(
+        "发票类型",
+        choices=[
+            ("digital_special", "数电专用发票"),
+            ("digital_general", "数电普通发票"),
+            ("vat_special", "增值税专用发票"),
+            ("vat_general", "增值税普通发票"),
+            ("other", "其他票据"),
+        ],
+        validators=[DataRequired()],
+    )
+    invoice_code = StringField(
+        "发票代码", validators=[Optional(), Length(max=64)]
+    )
+    invoice_number = StringField(
+        "发票号码",
+        validators=[DataRequired(), Length(max=64)],
+        render_kw={"placeholder": "数电票可直接填写 20 位号码"},
+    )
+    issue_date = DateField(
+        "开票日期", default=date.today, validators=[DataRequired()]
+    )
+    seller_name = StringField(
+        "销售方名称", validators=[Optional(), Length(max=256)]
+    )
+    seller_tax_no = StringField(
+        "销售方税号", validators=[Optional(), Length(max=64)]
+    )
+    buyer_name = StringField(
+        "购买方名称", validators=[Optional(), Length(max=256)]
+    )
+    buyer_tax_no = StringField(
+        "购买方税号", validators=[Optional(), Length(max=64)]
+    )
+    description = StringField(
+        "项目/服务摘要", validators=[Optional(), Length(max=512)]
+    )
+    total_yuan = CommaDecimalField(
+        "价税合计（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    tax_rate = SelectField(
+        "税率",
+        choices=INVOICE_TAX_RATE_CHOICES,
+        default="0.06",
+        validators=[DataRequired()],
+    )
+    is_deductible = BooleanField("进项可抵扣", default=True)
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class InvoiceAllocationForm(FlaskForm):
+    transaction_id = SelectField(
+        "关联流水", coerce=int, default=0, choices=[]
+    )
+    project_id = SelectField(
+        "关联项目", coerce=int, default=0, choices=[]
+    )
+    outsourcing_item_id = SelectField(
+        "关联外包项", coerce=int, default=0, choices=[]
+    )
+    total_yuan = CommaDecimalField(
+        "本次归集金额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    note = StringField("备注", validators=[Optional(), Length(max=512)])
+
+
+class CompanyTaxProfileForm(FlaskForm):
+    name = StringField(
+        "公司名称", validators=[DataRequired(), Length(max=256)]
+    )
+    short_name = StringField(
+        "公司简称", validators=[DataRequired(), Length(max=128)]
+    )
+    tax_no = StringField("税号", validators=[Optional(), Length(max=64)])
+    legal_representative = StringField(
+        "法定代表人", validators=[Optional(), Length(max=128)]
+    )
+    address = StringField("地址", validators=[Optional(), Length(max=512)])
+    phone = StringField("电话", validators=[Optional(), Length(max=64)])
+    bank_name = StringField("开户行", validators=[Optional(), Length(max=256)])
+    bank_account = StringField(
+        "银行账号", validators=[Optional(), Length(max=128)]
+    )
+    taxpayer_type = SelectField(
+        "纳税人类型",
+        choices=[("small_scale", "小规模纳税人"), ("general", "一般纳税人")],
+        validators=[DataRequired()],
+    )
+    default_vat_rate_percent = DecimalField(
+        "默认增值税率（%）",
+        places=2,
+        validators=[Optional(), NumberRange(min=0, max=100)],
+    )
+    corporate_income_tax_rate_percent = DecimalField(
+        "企业所得税率（%）",
+        places=2,
+        validators=[Optional(), NumberRange(min=0, max=100)],
+    )
+    surtax_rate_percent = DecimalField(
+        "附加税合计率（%）",
+        places=2,
+        validators=[Optional(), NumberRange(min=0, max=100)],
+    )
+    dividend_tax_rate_percent = DecimalField(
+        "分红个税率（%）",
+        places=2,
+        validators=[Optional(), NumberRange(min=0, max=100)],
+    )
+    statutory_reserve_rate_percent = DecimalField(
+        "法定盈余公积率（%）",
+        places=2,
+        validators=[Optional(), NumberRange(min=0, max=100)],
+    )
+    effective_from = DateField(
+        "生效日期", default=date.today, validators=[DataRequired()]
+    )
+    note = TextAreaField("说明", validators=[Optional(), Length(max=2000)])
+
+
+class CompanyExpenseForm(FlaskForm):
+    category = SelectField(
+        "费用类别",
+        choices=[
+            ("管理费", "管理费"),
+            ("工资社保", "工资社保"),
+            ("房租物业", "房租物业"),
+            ("服务器/软件", "服务器/软件"),
+            ("差旅", "差旅"),
+            ("税费", "税费"),
+            ("其他", "其他"),
+        ],
+        validators=[DataRequired()],
+    )
+    title = StringField(
+        "费用说明", validators=[DataRequired(), Length(max=256)]
+    )
+    amount_yuan = CommaDecimalField(
+        "金额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    occur_date = DateField(
+        "发生日期", default=date.today, validators=[DataRequired()]
+    )
+    settled = BooleanField("已支付", default=True)
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class CompanyShareholderForm(FlaskForm):
+    name = StringField(
+        "股东姓名", validators=[DataRequired(), Length(max=128)]
+    )
+    user_id = SelectField(
+        "关联系统账号（可选）", coerce=int, default=0, choices=[]
+    )
+    share_ratio_percent = DecimalField(
+        "持股比例（%）",
+        places=4,
+        validators=[DataRequired(), NumberRange(min=0, max=100)],
+    )
+    effective_from = DateField(
+        "生效日期", default=date.today, validators=[DataRequired()]
+    )
+    effective_to = DateField("结束日期", validators=[Optional()])
+    note = StringField("备注", validators=[Optional(), Length(max=256)])
+
+
+class DividendDeclarationForm(FlaskForm):
+    period_start = DateField(
+        "利润期间开始", validators=[DataRequired()]
+    )
+    period_end = DateField("利润期间结束", validators=[DataRequired()])
+    period_label = StringField(
+        "期间说明", validators=[DataRequired(), Length(max=128)]
+    )
+    total_dividend_yuan = CommaDecimalField(
+        "本次分红总额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class DividendBonusForm(FlaskForm):
+    recipient_name = StringField(
+        "领取人", validators=[DataRequired(), Length(max=128)]
+    )
+    gross_yuan = CommaDecimalField(
+        "税前金额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    tax_yuan = CommaDecimalField(
+        "代扣税/税费（元）",
+        places=2,
+        rounding=None,
+        validators=[Optional(), NumberRange(min=0)],
+    )
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class IntercompanyTransactionForm(FlaskForm):
+    from_company_id = SelectField(
+        "付款/采购公司", coerce=int, validators=[DataRequired()]
+    )
+    to_company_id = SelectField(
+        "收款/提供公司", coerce=int, validators=[DataRequired()]
+    )
+    from_project_id = SelectField(
+        "采购公司项目（可选）", coerce=int, default=0, choices=[]
+    )
+    to_project_id = SelectField(
+        "提供公司项目（可选）", coerce=int, default=0, choices=[]
+    )
+    title = StringField(
+        "关联交易内容", validators=[DataRequired(), Length(max=256)]
+    )
+    amount_yuan = CommaDecimalField(
+        "金额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    occur_date = DateField(
+        "发生日期", default=date.today, validators=[DataRequired()]
+    )
+    status = SelectField(
+        "状态",
+        choices=[("planned", "计划中"), ("settled", "已结算"), ("cancelled", "已取消")],
+        default="settled",
+        validators=[DataRequired()],
+    )
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
 class FundTransferForm(FlaskForm):
     direction = SelectField(
         "划转方向",

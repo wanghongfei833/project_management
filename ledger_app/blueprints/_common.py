@@ -38,6 +38,9 @@ from ..project_finance import (
 )
 from ..forms import (
     ChangePasswordForm,
+    CompanyExpenseForm,
+    CompanyShareholderForm,
+    CompanyTaxProfileForm,
     CP_EXPENSE_BROKER,
     CP_EXPENSE_MEMBER,
     CP_EXPENSE_OTHER,
@@ -51,6 +54,10 @@ from ..forms import (
     FundPoolSettingsForm,
     FundTransferForm,
     INCOME_CP_CHOICES,
+    INVOICE_TAX_RATE_CHOICES,
+    IntercompanyTransactionForm,
+    InvoiceAllocationForm,
+    InvoiceForm,
     LoginForm,
     ProjectAdjustmentForm,
     ProjectDividendForm,
@@ -62,14 +69,27 @@ from ..forms import (
     TransactionForm,
     UserCreateForm,
     UserEditForm,
+    DividendDeclarationForm,
+    DividendBonusForm,
 )
 from ..models import (
     ApprovalRequestOverride,
     ApprovalRequestVoter,
     Attachment,
+    Company,
+    CompanyExpense,
+    CompanyShareholder,
+    CompanyTaxProfile,
+    CompanyUserRole,
+    DividendDeclaration,
+    DividendPayout,
     FundAccount,
     FundTransfer,
     FundTransferAttachment,
+    IntercompanyTransaction,
+    Invoice,
+    InvoiceAllocation,
+    InvoiceAttachment,
     Project,
     ProjectActivityLog,
     ProjectAdjustmentApproval,
@@ -106,6 +126,7 @@ from ..models import (
     User,
 )
 from ..upload_paths import (
+    attachment_disk_suffix,
     attachment_display_name,
     project_update_attachment_relpath,
     transaction_attachment_relpath,
@@ -127,12 +148,15 @@ from ..utils import safe_join_upload, sha256_file
 
 # 服务层：跨模块共享逻辑（权限 / 审批判定 / 项目口径 / 金额工具 / 附件）
 from ..services.access import *  # noqa: F401,F403
+from ..services.companies import *  # noqa: F401,F403
+from ..services.company_finance import *  # noqa: F401,F403
 from ..services.approval_flow import *  # noqa: F401,F403
 from ..services.approvals import *  # noqa: F401,F403
 from ..services.projects import *  # noqa: F401,F403
 from ..services.money import *  # noqa: F401,F403
 from ..services.attachments import *  # noqa: F401,F403
 from ..services.fund_pool import *  # noqa: F401,F403
+from ..services.invoices import *  # noqa: F401,F403
 from ..services.subcontracts import *  # noqa: F401,F403
 from ..services.outsourcing import *  # noqa: F401,F403
 

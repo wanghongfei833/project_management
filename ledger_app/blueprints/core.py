@@ -5,6 +5,34 @@ from ..services.payments import can_pay, finance_todos
 
 
 @bp.before_request
+def _enter_company_scope():
+    """加载当前公司，并阻止通过 URL 越权访问其他公司的项目/流水。"""
+    if not getattr(current_user, "is_authenticated", False):
+        return
+    g.active_company = get_active_company()
+    view_args = request.view_args or {}
+
+    if "project_id" in view_args:
+        project = db.session.get(Project, int(view_args["project_id"]))
+        if project is not None and not project_in_active_company(project):
+            abort(404)
+
+    if "transaction_id" in view_args:
+        tx = db.session.get(Transaction, int(view_args["transaction_id"]))
+        if tx is not None and not transaction_in_active_company(tx):
+            abort(404)
+
+    if "outsourcing_id" in view_args:
+        item = db.session.get(
+            ProjectOutsourcingItem, int(view_args["outsourcing_id"])
+        )
+        if item is not None and not project_in_active_company(
+            db.session.get(Project, int(item.project_id))
+        ):
+            abort(404)
+
+
+@bp.before_request
 def _load_pending_approvals():
     """每次请求只算一次待办，供导航铃铛 / 登录弹窗 / 待办页共用。"""
     if not getattr(current_user, "is_authenticated", False):

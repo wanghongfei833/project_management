@@ -156,6 +156,11 @@ def project_outsourcing_new(project_id: int):
         else:
             item = ProjectOutsourcingItem(
                 project_id=int(project.id),
+                company_id=(
+                    int(project.company_id)
+                    if project.company_id
+                    else active_company_id()
+                ),
                 created_by_user_id=int(current_user.id),
             )
             _apply_outsourcing_form(
@@ -397,6 +402,11 @@ def project_outsourcing_link_expense(
     payment = ProjectOutsourcingPayment(
         outsourcing_id=int(item.id),
         project_id=int(project.id),
+        company_id=(
+            int(project.company_id)
+            if project.company_id
+            else active_company_id()
+        ),
         transaction_id=int(tx.id),
         linked_by_user_id=int(current_user.id),
     )

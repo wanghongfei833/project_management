@@ -1,0 +1,37 @@
+{% if can_manage_outsourcing and project_invoice_summary %}
+  <div class="project-panel mt-3">
+    <div class="project-panel-header">
+      <div class="project-panel-title"><i class="bi bi-receipt-cutoff"></i>项目发票</div>
+      <div class="project-actions">
+        {% if can_company_finance %}
+          <a class="btn btn-sm btn-outline-primary"
+             href="{{ url_for('main.invoices_list', project_id=project.id) }}">查看发票台账</a>
+          <a class="btn btn-sm btn-primary"
+             href="{{ url_for('main.invoices_new', project_id=project.id) }}">登记发票</a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="project-panel-body">
+      <div class="project-mini-grid">
+        <div class="project-mini-stat">
+          <div class="label">销项发票合计</div>
+          <div class="value text-success">¥ {{ project_invoice_summary.output_total|money }}</div>
+        </div>
+        <div class="project-mini-stat">
+          <div class="label">进项发票合计</div>
+          <div class="value">¥ {{ project_invoice_summary.input_total|money }}</div>
+        </div>
+        <div class="project-mini-stat">
+          <div class="label">可抵扣进项税额</div>
+          <div class="value text-primary">¥ {{ project_invoice_summary.input_tax|money }}</div>
+        </div>
+        <div class="project-mini-stat">
+          <div class="label">待核验 / 待开收票</div>
+          <div class="value text-warning-emphasis">
+            {{ project_invoice_summary.pending_count }} 张 / {{ pending_invoice_tx_count }} 笔
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endif %}

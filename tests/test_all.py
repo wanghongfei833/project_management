@@ -2,7 +2,7 @@
 项目账本 · 自动化测试脚本
 用法：pytest tests/ -v
 """
-import pytest, os, sys
+import pytest, os, sys, io
 from pathlib import Path
 from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
@@ -33,6 +33,17 @@ from ledger_app.models import (
     APPROVAL_TX_EDIT,
     ApprovalRequestOverride,
     ApprovalRequestVoter,
+    Company,
+    CompanyExpense,
+    CompanyShareholder,
+    CompanyTaxProfile,
+    CompanyUserRole,
+    DividendDeclaration,
+    DividendPayout,
+    IntercompanyTransaction,
+    Invoice,
+    InvoiceAllocation,
+    InvoiceAttachment,
     User, Project, ProjectMember, Transaction, TransactionType,
     TransactionEditRequest, TransactionEditApproval,
     TransactionDeleteRequest, TransactionDeleteApproval,
@@ -52,6 +63,7 @@ from ledger_app.project_finance import build_project_finance
 from ledger_app.services.fund_pool import ensure_project_fund_pool, project_fund_balances
 from ledger_app.services.subcontracts import project_link_summary
 from ledger_app.services.outsourcing import project_outsourcing_summary
+from ledger_app.services.company_finance import company_profit_report
 from ledger_app.log_rules import (
     build_log_reminder_plans,
     local_day_utc_bounds,
@@ -119,6 +131,67 @@ def _seed_test_data():
         _db.session.flush()
         users[uname] = u
 
+    company_a = Company(
+        name="成都星瞳科技有限责任公司",
+        short_name="成都星瞳",
+        taxpayer_type="small_scale",
+        is_default=True,
+        is_active=True,
+        sort_order=0,
+    )
+    company_b = Company(
+        name="成都泽言材料有限责任公司",
+        short_name="泽言材料",
+        taxpayer_type="general",
+        is_default=False,
+        is_active=True,
+        sort_order=1,
+    )
+    _db.session.add_all([company_a, company_b])
+    _db.session.flush()
+    _db.session.add_all([
+        CompanyTaxProfile(
+            company_id=company_a.id,
+            taxpayer_type="small_scale",
+            default_vat_rate=Decimal("0.01"),
+            corporate_income_tax_rate=Decimal("0.25"),
+            surtax_rate=Decimal("0.12"),
+            dividend_tax_rate=Decimal("0.20"),
+            statutory_reserve_rate=Decimal("0.10"),
+            effective_from=date(2026, 1, 1),
+        ),
+        CompanyTaxProfile(
+            company_id=company_b.id,
+            taxpayer_type="general",
+            default_vat_rate=Decimal("0.13"),
+            corporate_income_tax_rate=Decimal("0.25"),
+            surtax_rate=Decimal("0.12"),
+            dividend_tax_rate=Decimal("0.20"),
+            statutory_reserve_rate=Decimal("0.10"),
+            effective_from=date(2027, 1, 1),
+        ),
+    ])
+    for uname, user in users.items():
+        _db.session.add(
+            CompanyUserRole(
+                company_id=company_a.id,
+                user_id=user.id,
+                role=(
+                    "company_admin"
+                    if uname in ("admin", "wang")
+                    else "member"
+                ),
+            )
+        )
+        if uname in ("admin", "wang"):
+            _db.session.add(
+                CompanyUserRole(
+                    company_id=company_b.id,
+                    user_id=user.id,
+                    role="company_admin",
+                )
+            )
+
     pA = Project(name="ProjA", expected_income_cents=10000000,
                  broker_fee_mode="fixed", broker_fee_direction="we_pay_separate",
                  broker_fixed_fee_cents=500000, status="open", can_dividend=True,
@@ -178,7 +251,8 @@ def _seed_test_data():
     _db.session.commit()
     flask.current_app.config["_SEED"] = {
         "users": {k: v.id for k, v in users.items()},
-        "projects": {"A": pA.id, "A1": pA1.id, "A2": pA2.id, "B": pB.id}
+        "projects": {"A": pA.id, "A1": pA1.id, "A2": pA2.id, "B": pB.id},
+        "companies": {"A": company_a.id, "B": company_b.id},
     }
 
 
@@ -4191,3 +4265,513 @@ class TestOutsourcingLedger:
         assert ProjectOutsourcingItem.query.filter_by(project_id=pid).count() == 0
         assert ProjectOutsourcingPayment.query.filter_by(project_id=pid).count() == 0
         assert _db.session.get(Transaction, tx_id) is None
+
+
+class TestMultiCompanyFinanceSuite:
+    """多公司隔离、发票台账、利润核算、分红到手和集团合并。"""
+
+    @staticmethod
+    def _company(name, short_name, taxpayer_type="general", vat_rate="0.13"):
+        company = Company(
+            name=name,
+            short_name=short_name,
+            taxpayer_type=taxpayer_type,
+            is_default=False,
+            is_active=True,
+            sort_order=100,
+        )
+        _db.session.add(company)
+        _db.session.flush()
+        _db.session.add(
+            CompanyTaxProfile(
+                company_id=company.id,
+                taxpayer_type=taxpayer_type,
+                default_vat_rate=Decimal(vat_rate),
+                corporate_income_tax_rate=Decimal("0.25"),
+                surtax_rate=Decimal("0.12"),
+                dividend_tax_rate=Decimal("0.20"),
+                statutory_reserve_rate=Decimal("0.10"),
+                effective_from=date(2026, 1, 1),
+            )
+        )
+        _db.session.commit()
+        return company
+
+    @staticmethod
+    def _project(company_id, name, leader_id):
+        project = Project(
+            name=name,
+            company_id=company_id,
+            expected_income_cents=0,
+            broker_fee_mode="percent",
+            broker_fee_direction="we_pay_separate",
+            referral_ratio=Decimal("0"),
+            status="open",
+            leader_user_id=leader_id,
+            planned_start_date=date(2026, 1, 1),
+            planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(project)
+        _db.session.flush()
+        _db.session.add(
+            ProjectMember(project_id=project.id, user_id=leader_id)
+        )
+        _db.session.commit()
+        return project
+
+    def test_company_b_isolated_and_access_is_admin_managed(self, client):
+        seed = get_seed()
+        company_a_id = seed["companies"]["A"]
+        company_b_id = seed["companies"]["B"]
+        assert _db.session.get(Company, company_b_id).name == "成都泽言材料有限责任公司"
+
+        # 公司 B 初始只有 admin 和 wang（生产环境为“王洪飞”）。
+        b_roles = CompanyUserRole.query.filter_by(company_id=company_b_id).all()
+        assert {int(row.user_id) for row in b_roles} == {
+            seed["users"]["admin"],
+            seed["users"]["wang"],
+        }
+
+        login(client, "admin", "admin123!")
+        switch = client.post(
+            "/companies/switch",
+            data={"company_id": company_b_id, "next": "/"},
+            follow_redirects=True,
+        )
+        assert switch.status_code == 200
+        assert "成都泽言材料有限责任公司" in switch.get_data(as_text=True)
+
+        client.post(
+            "/projects/new",
+            data={
+                "name": "泽言材料新业务项目",
+                "parent_project_id": 0,
+                "can_dividend": 1,
+                "leader_user_id": seed["users"]["wang"],
+                "planned_start_date": "2026-01-01",
+                "planned_end_date": "2026-12-31",
+                "expected_income_yuan": "10000.00",
+                "broker_fee_mode": "percent",
+                "broker_fee_direction": "we_pay_separate",
+                "referral_ratio_percent": "0",
+                "broker_fixed_fee_yuan": "0",
+                "status": "open",
+                "member_user_ids": [
+                    seed["users"]["admin"],
+                    seed["users"]["wang"],
+                ],
+            },
+            follow_redirects=True,
+        )
+        project_b = Project.query.filter_by(name="泽言材料新业务项目").one()
+        assert project_b.company_id == company_b_id
+        switch_a = client.post(
+            "/companies/switch",
+            data={"company_id": company_a_id, "next": "/"},
+            follow_redirects=True,
+        )
+        html_a = switch_a.get_data(as_text=True)
+        assert project_b.name not in html_a
+
+        # 普通用户 si 不能访问或切换到公司 B。
+        client.post("/logout")
+        login(client, "si")
+        self._switch_company(client, company_b_id, expect_code=403)
+        denied_project = client.get(
+            f"/projects/{project_b.id}", follow_redirects=False
+        )
+        assert denied_project.status_code == 404
+
+        # 王洪飞可以切换 B，并在 B 中看到项目。
+        client.post("/logout")
+        login(client, "wang")
+        switched = client.post(
+            "/companies/switch",
+            data={"company_id": company_b_id, "next": "/"},
+            follow_redirects=True,
+        )
+        assert switched.status_code == 200
+        assert project_b.name in switched.get_data(as_text=True)
+
+        # 平台管理员可授权/取消 si 对 B 的访问。
+        client.post("/logout")
+        login(client, "admin", "admin123!")
+        admin_page = client.get("/admin/companies")
+        assert admin_page.status_code == 200
+        admin_html = admin_page.get_data(as_text=True)
+        assert "成都星瞳科技有限责任公司" in admin_html
+        assert "成都泽言材料有限责任公司" in admin_html
+        client.post(
+            f"/admin/companies/{company_b_id}/users/{seed['users']['si']}/access",
+            data={"role": "member"},
+            follow_redirects=True,
+        )
+        client.post(
+            f"/admin/companies/{company_b_id}/users/{seed['users']['si']}/access",
+            data={"role": "none"},
+            follow_redirects=True,
+        )
+        assert CompanyUserRole.query.filter_by(
+            company_id=company_b_id, user_id=seed["users"]["si"]
+        ).first() is None
+
+    @staticmethod
+    def _switch_company(client, company_id, *, expect_code=200):
+        response = client.post(
+            "/companies/switch",
+            data={"company_id": company_id, "next": "/"},
+            follow_redirects=True,
+        )
+        assert response.status_code == expect_code
+        return response
+
+    def test_invoice_ledger_quick_entry_and_duplicate_detection(self, client):
+        seed = get_seed()
+        company = self._company(
+            "测试发票公司", "测试发票", taxpayer_type="general", vat_rate="0.06"
+        )
+        project = self._project(
+            company.id, "测试发票项目", seed["users"]["admin"]
+        )
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        assert client.get("/company/invoices/new").status_code == 200
+
+        rv = client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "带发票收入",
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "INV-2026-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_tax_rate": "0.06",
+                "invoice_amount_yuan": "1060.00",
+            },
+            follow_redirects=True,
+        )
+        assert rv.status_code == 200
+        tx = Transaction.query.filter_by(project_id=project.id).one()
+        invoice = Invoice.query.filter_by(
+            company_id=company.id, invoice_number="INV-2026-001"
+        ).one()
+        assert invoice.direction == "output"
+        assert invoice.amount_excl_tax_cents == 100_000
+        assert invoice.tax_amount_cents == 6_000
+        assert invoice.total_cents == 106_000
+        assert invoice.allocations[0].transaction_id == tx.id
+        assert tx.invoice_status == "done"
+
+        # 重复发票不能再次随流水登记。
+        before = Transaction.query.filter_by(project_id=project.id).count()
+        duplicate = client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "INV-2026-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_tax_rate": "0.06",
+                "invoice_amount_yuan": "1060.00",
+            },
+            follow_redirects=True,
+        )
+        assert "重复发票" in duplicate.get_data(as_text=True)
+        assert Transaction.query.filter_by(project_id=project.id).count() == before
+
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "200.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "invoice_status": "pending",
+                "note": "待开票收入",
+            },
+            follow_redirects=True,
+        )
+        pending_tx = Transaction.query.filter_by(
+            project_id=project.id, invoice_status="pending_output"
+        ).one()
+        assert pending_tx.invoice_status == "pending_output"
+
+        list_html = client.get("/company/invoices").get_data(as_text=True)
+        assert "INV-2026-001" in list_html
+        assert "1,060.00" in list_html
+        assert "待开票" in list_html
+        assert "待开票收入" in list_html
+        detail = client.get(f"/company/invoices/{invoice.id}").get_data(as_text=True)
+        assert "数电普通发票" in detail
+        assert "测试发票项目" in detail
+
+        client.post(
+            f"/company/invoices/{invoice.id}/verify",
+            follow_redirects=True,
+        )
+        _db.session.refresh(invoice)
+        assert invoice.status == "verified"
+        red_rv = client.post(
+            f"/company/invoices/{invoice.id}/red-flush",
+            data={
+                "red_invoice_number": "RED-2026-001",
+                "red_issue_date": date.today().isoformat(),
+                "red_note": "测试红冲",
+            },
+            follow_redirects=True,
+        )
+        assert red_rv.status_code == 200
+        _db.session.refresh(invoice)
+        assert invoice.status == "red_flushed"
+        red_invoice = Invoice.query.filter_by(
+            company_id=company.id,
+            is_red=True,
+            original_invoice_id=invoice.id,
+        ).one()
+        assert red_invoice.total_cents == -106_000
+        assert red_invoice.allocations[0].total_cents == -106_000
+
+    def test_profit_dividend_take_home_and_intercompany_consolidation(self, client):
+        seed = get_seed()
+        company = self._company(
+            "测试利润公司", "测试利润", taxpayer_type="general", vat_rate="0.06"
+        )
+        other_company = self._company(
+            "测试关联公司", "测试关联", taxpayer_type="general", vat_rate="0.06"
+        )
+        project = self._project(
+            company.id, "测试利润项目", seed["users"]["admin"]
+        )
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+
+        # 收入 1060，销项税 60，不含税收入 1000。
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_number": "PROFIT-OUT-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_tax_rate": "0.06",
+                "invoice_amount_yuan": "1060.00",
+            },
+            follow_redirects=True,
+        )
+        income_tx = Transaction.query.filter_by(
+            project_id=project.id, type="income"
+        ).one()
+        client.post(
+            f"/transactions/{income_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+
+        # 支出 530，进项税 30 可抵扣，不含税成本 500。
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "expense",
+                "amount_yuan": "530.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "供应商",
+                "recipient_user_id": 0,
+                "invoice_status": "done",
+                "invoice_type": "vat_special",
+                "invoice_number": "PROFIT-IN-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_tax_rate": "0.06",
+                "invoice_amount_yuan": "530.00",
+                "invoice_deductible": "1",
+            },
+            follow_redirects=True,
+        )
+        expense_tx = Transaction.query.filter_by(
+            project_id=project.id, type="expense"
+        ).one()
+        client.post(
+            f"/transactions/{expense_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        client.post(
+            f"/finance/payments/{expense_tx.id}/pay",
+            data={
+                "paid_amount_yuan": "530.00",
+                "payment_method": "银行转账",
+                "fund_account": FundAccount.PUBLIC.value,
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(expense_tx)
+        assert expense_tx.settled is True
+
+        # 公司经营费用 100。
+        client.post(
+            "/company/finance/expenses/new",
+            data={
+                "category": "服务器/软件",
+                "title": "测试公司费用",
+                "amount_yuan": "100.00",
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+            },
+            follow_redirects=True,
+        )
+        report = company_profit_report(
+            company,
+            start_date=date(date.today().year, 1, 1),
+            end_date=date.today(),
+        )
+        assert report.gross_revenue_cents == 106_000
+        assert report.revenue_ex_vat_cents == 100_000
+        assert report.gross_cost_cents == 53_000
+        assert report.cost_ex_vat_cents == 50_000
+        assert report.output_tax_cents == 6_000
+        assert report.deductible_input_tax_cents == 3_000
+        assert report.vat_payable_cents == 3_000
+        assert report.surtax_cents == 360  # 30.00 * 12% = 3.60
+        assert report.operating_expense_cents == 10_000
+        assert report.profit_before_cit_cents == 39_640
+        assert report.corporate_income_tax_cents == 9_910
+        assert report.net_profit_cents == 29_730
+        assert report.statutory_reserve_cents == 2_973
+        assert report.distributable_profit_cents == 26_757
+        assert report.cash_profit_cents == 53_000
+
+        finance_response = client.get("/company/finance")
+        assert finance_response.status_code == 200
+        finance_html = finance_response.get_data(as_text=True)
+        assert "公司利润核算" in finance_html
+        assert "测试利润项目" in finance_html
+        assert "267.57" in finance_html
+
+        # 股东比例 60% / 40%，宣告分红 200，测算税前、代扣税和到手。
+        for name, ratio in (("王洪飞", "60"), ("测试股东", "40")):
+            client.post(
+                "/company/shareholders/new",
+                data={
+                    "name": name,
+                    "user_id": 0,
+                    "share_ratio_percent": ratio,
+                    "effective_from": "2026-01-01",
+                    "note": "测试股东",
+                },
+                follow_redirects=True,
+            )
+        assert CompanyShareholder.query.filter_by(company_id=company.id).count() == 2
+        declare = client.post(
+            "/company/dividends/declare",
+            data={
+                "period_start": "2026-01-01",
+                "period_end": date.today().isoformat(),
+                "period_label": "2026 测试分红",
+                "total_dividend_yuan": "200.00",
+                "note": "分红测试",
+            },
+            follow_redirects=True,
+        )
+        assert declare.status_code == 200
+        declaration = DividendDeclaration.query.filter_by(
+            company_id=company.id
+        ).one()
+        payouts = DividendPayout.query.filter_by(
+            declaration_id=declaration.id
+        ).order_by(DividendPayout.id.asc()).all()
+        assert len(payouts) == 2
+        assert [(row.gross_cents, row.tax_cents, row.net_cents) for row in payouts] == [
+            (12_000, 2_400, 9_600),
+            (8_000, 1_600, 6_400),
+        ]
+        paid_html = client.post(
+            f"/company/dividends/payouts/{payouts[0].id}/pay",
+            data={"voucher": (io.BytesIO(b"%PDF-1.4 test"), "dividend.pdf")},
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        ).get_data(as_text=True)
+        assert "实际到手" in paid_html
+        _db.session.refresh(payouts[0])
+        assert payouts[0].status == "paid"
+        assert payouts[0].net_cents == 9_600
+        assert payouts[0].voucher_path
+
+        # 项目提成/奖金到手记录单独保存。
+        client.post(
+            "/company/dividends/bonus",
+            data={
+                "recipient_name": "项目成员甲",
+                "gross_yuan": "1000.00",
+                "tax_yuan": "100.00",
+                "note": "项目提成",
+            },
+            follow_redirects=True,
+        )
+        bonus = DividendPayout.query.filter_by(
+            company_id=company.id, payout_type="project_bonus"
+        ).one()
+        assert bonus.net_cents == 90_000
+
+        # 公司间交易和集团合并视图。
+        intercompany = client.post(
+            "/company/intercompany",
+            data={
+                "from_company_id": company.id,
+                "to_company_id": other_company.id,
+                "from_project_id": 0,
+                "to_project_id": 0,
+                "title": "内部转包开发",
+                "amount_yuan": "500.00",
+                "occur_date": date.today().isoformat(),
+                "status": "settled",
+                "note": "测试抵消",
+            },
+            follow_redirects=True,
+        )
+        assert intercompany.status_code == 200
+        assert IntercompanyTransaction.query.filter_by(
+            title="内部转包开发"
+        ).one().amount_cents == 50_000
+        group_html = client.get("/companies/group").get_data(as_text=True)
+        assert "集团合并经营视图" in group_html
+        assert "内部转包开发" in group_html
+        assert "500.00" in group_html

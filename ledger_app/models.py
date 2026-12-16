@@ -35,6 +35,103 @@ APPROVAL_REQUEST_TYPES = (
 )
 
 
+class Company(db.Model):
+    """公司经营主体 / 账套。所有项目、发票和利润数据按公司隔离。"""
+
+    __tablename__ = "companies"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(256), unique=True, nullable=False)
+    short_name = db.Column(db.String(128), nullable=False)
+    tax_no = db.Column(db.String(64), nullable=True)
+    legal_representative = db.Column(db.String(128), nullable=True)
+    address = db.Column(db.String(512), nullable=True)
+    phone = db.Column(db.String(64), nullable=True)
+    bank_name = db.Column(db.String(256), nullable=True)
+    bank_account = db.Column(db.String(128), nullable=True)
+    taxpayer_type = db.Column(
+        db.String(16), nullable=False, default="small_scale"
+    )  # small_scale / general
+    is_default = db.Column(db.Boolean, nullable=False, default=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    memberships = db.relationship(
+        "CompanyUserRole",
+        back_populates="company",
+        cascade="all, delete-orphan",
+    )
+    tax_profiles = db.relationship(
+        "CompanyTaxProfile",
+        back_populates="company",
+        cascade="all, delete-orphan",
+    )
+
+
+class CompanyTaxProfile(db.Model):
+    """公司税务口径，按生效日期保存，切换纳税人身份不改历史。"""
+
+    __tablename__ = "company_tax_profiles"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    taxpayer_type = db.Column(
+        db.String(16), nullable=False, default="small_scale"
+    )
+    default_vat_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0
+    )
+    corporate_income_tax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.25
+    )
+    surtax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.12
+    )
+    dividend_tax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.20
+    )
+    statutory_reserve_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.10
+    )
+    effective_from = db.Column(db.Date, nullable=False, default=date.today)
+    effective_to = db.Column(db.Date, nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", back_populates="tax_profiles")
+
+
+class CompanyUserRole(db.Model):
+    """用户对公司的访问权限；同一用户可在不同公司拥有不同角色。"""
+
+    __tablename__ = "company_user_roles"
+
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    role = db.Column(
+        db.String(24), nullable=False, default="member"
+    )  # company_admin / finance / member
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", back_populates="memberships")
+    user = db.relationship("User")
+
+
 class User(db.Model, UserMixin):
     __tablename__ = "users"
 
@@ -177,6 +274,12 @@ class Project(db.Model):
     __tablename__ = "projects"
 
     id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     name = db.Column(db.String(256), unique=True, nullable=False)
     expected_income_cents = db.Column(db.BigInteger, nullable=False, default=0)
     referral_ratio = db.Column(db.Numeric(10, 6), nullable=False, default=0)  # 0~1
@@ -205,6 +308,7 @@ class Project(db.Model):
     adjustments = db.relationship("ProjectExpectedIncomeAdjustment", back_populates="project")
     members = db.relationship("ProjectMember", back_populates="project")
     leader = db.relationship("User", foreign_keys=[leader_user_id])
+    company = db.relationship("Company", foreign_keys=[company_id])
     updates = db.relationship("ProjectUpdate", back_populates="project")
     dividend_distributions = db.relationship(
         "ProjectDividendDistribution", back_populates="project"
@@ -260,6 +364,12 @@ class ProjectDividendDistribution(db.Model):
         nullable=False,
         index=True,
     )
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     recipient_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
     recipient_name = db.Column(db.String(128), nullable=True)
     amount_cents = db.Column(db.BigInteger, nullable=False)
@@ -268,6 +378,7 @@ class ProjectDividendDistribution(db.Model):
     created_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
 
     project = db.relationship("Project", back_populates="dividend_distributions")
+    company = db.relationship("Company", foreign_keys=[company_id])
     created_by = db.relationship("User", foreign_keys=[created_by_user_id])
     recipient_user = db.relationship("User", foreign_keys=[recipient_user_id])
     transaction = db.relationship("Transaction")
@@ -585,6 +696,12 @@ class Transaction(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.Integer, db.ForeignKey("projects.id"), nullable=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     status = db.Column(db.String(16), nullable=False, default="active", index=True)  # active/pending
     type = db.Column(db.String(16), nullable=False, index=True)
     amount_cents = db.Column(db.BigInteger, nullable=False)
@@ -611,9 +728,13 @@ class Transaction(db.Model):
     closed_at = db.Column(db.DateTime, nullable=True)           # 回单齐全、闭环时间
     reject_reason = db.Column(db.String(255), nullable=True)
     created_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    invoice_status = db.Column(
+        db.String(24), nullable=False, default="none", index=True
+    )  # none / pending_input / pending_output / done
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     project = db.relationship("Project", back_populates="transactions")
+    company = db.relationship("Company", foreign_keys=[company_id])
     attachments = db.relationship("Attachment", back_populates="transaction")
     edit_requests = db.relationship("TransactionEditRequest", back_populates="transaction")
     delete_requests = db.relationship("TransactionDeleteRequest", back_populates="transaction")
@@ -852,6 +973,12 @@ class ProjectOutsourcingItem(db.Model):
         nullable=False,
         index=True,
     )
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     title = db.Column(db.String(256), nullable=False)
     vendor_name = db.Column(db.String(256), nullable=False)
     linked_child_project_id = db.Column(
@@ -877,6 +1004,7 @@ class ProjectOutsourcingItem(db.Model):
     )
 
     project = db.relationship("Project", foreign_keys=[project_id])
+    company = db.relationship("Company", foreign_keys=[company_id])
     linked_child_project = db.relationship(
         "Project", foreign_keys=[linked_child_project_id]
     )
@@ -910,6 +1038,12 @@ class ProjectOutsourcingPayment(db.Model):
         nullable=False,
         index=True,
     )
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     transaction_id = db.Column(
         db.Integer,
         db.ForeignKey("transactions.id", ondelete="CASCADE"),
@@ -926,8 +1060,367 @@ class ProjectOutsourcingPayment(db.Model):
         "ProjectOutsourcingItem", back_populates="payments"
     )
     project = db.relationship("Project", foreign_keys=[project_id])
+    company = db.relationship("Company", foreign_keys=[company_id])
     transaction = db.relationship("Transaction")
     linked_by = db.relationship("User", foreign_keys=[linked_by_user_id])
+
+
+class Invoice(db.Model):
+    """进项 / 销项发票台账。"""
+
+    __tablename__ = "invoices"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    outsourcing_item_id = db.Column(
+        db.Integer,
+        db.ForeignKey("project_outsourcing_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    direction = db.Column(
+        db.String(16), nullable=False, index=True
+    )  # input / output
+    invoice_type = db.Column(
+        db.String(32), nullable=False, default="other", index=True
+    )
+    invoice_code = db.Column(db.String(64), nullable=True, index=True)
+    invoice_number = db.Column(db.String(64), nullable=False, index=True)
+    issue_date = db.Column(db.Date, nullable=False, default=date.today, index=True)
+    seller_name = db.Column(db.String(256), nullable=True)
+    seller_tax_no = db.Column(db.String(64), nullable=True)
+    buyer_name = db.Column(db.String(256), nullable=True)
+    buyer_tax_no = db.Column(db.String(64), nullable=True)
+    description = db.Column(db.String(512), nullable=True)
+    amount_excl_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    tax_rate = db.Column(db.Numeric(8, 4), nullable=False, default=0)
+    tax_amount_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    total_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    is_deductible = db.Column(db.Boolean, nullable=False, default=True)
+    status = db.Column(
+        db.String(24), nullable=False, default="pending", index=True
+    )  # pending / verified / rejected / red_flushed / cancelled
+    is_red = db.Column(db.Boolean, nullable=False, default=False)
+    original_invoice_id = db.Column(
+        db.Integer,
+        db.ForeignKey("invoices.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    verified_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    verified_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", foreign_keys=[company_id])
+    project = db.relationship("Project", foreign_keys=[project_id])
+    outsourcing_item = db.relationship(
+        "ProjectOutsourcingItem", foreign_keys=[outsourcing_item_id]
+    )
+    original_invoice = db.relationship(
+        "Invoice", remote_side=[id], foreign_keys=[original_invoice_id]
+    )
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+    verified_by = db.relationship("User", foreign_keys=[verified_by_user_id])
+    attachments = db.relationship(
+        "InvoiceAttachment",
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+    )
+    allocations = db.relationship(
+        "InvoiceAllocation",
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+    )
+
+
+class InvoiceAttachment(db.Model):
+    __tablename__ = "invoice_attachments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    invoice_id = db.Column(
+        db.Integer,
+        db.ForeignKey("invoices.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    filename = db.Column(db.String(256), nullable=False)
+    stored_path = db.Column(db.String(512), nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False, index=True)
+    uploaded_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    uploaded_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    invoice = db.relationship("Invoice", back_populates="attachments")
+    uploaded_by = db.relationship("User", foreign_keys=[uploaded_by_user_id])
+
+
+class InvoiceAllocation(db.Model):
+    """发票与项目、收入/支出流水、外包项的金额归集。"""
+
+    __tablename__ = "invoice_allocations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    invoice_id = db.Column(
+        db.Integer,
+        db.ForeignKey("invoices.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    transaction_id = db.Column(
+        db.Integer,
+        db.ForeignKey("transactions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    outsourcing_item_id = db.Column(
+        db.Integer,
+        db.ForeignKey("project_outsourcing_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    amount_excl_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    tax_amount_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    total_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    note = db.Column(db.String(512), nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    invoice = db.relationship("Invoice", back_populates="allocations")
+    project = db.relationship("Project", foreign_keys=[project_id])
+    transaction = db.relationship("Transaction", foreign_keys=[transaction_id])
+    outsourcing_item = db.relationship(
+        "ProjectOutsourcingItem", foreign_keys=[outsourcing_item_id]
+    )
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class CompanyExpense(db.Model):
+    """公司层面经营费用，用于公司利润表（房租、工资、管理费等）。"""
+
+    __tablename__ = "company_expenses"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    category = db.Column(db.String(64), nullable=False, default="管理费")
+    title = db.Column(db.String(256), nullable=False)
+    amount_cents = db.Column(db.BigInteger, nullable=False)
+    occur_date = db.Column(db.Date, nullable=False, default=date.today, index=True)
+    settled = db.Column(db.Boolean, nullable=False, default=True)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", foreign_keys=[company_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class CompanyShareholder(db.Model):
+    """公司股东与持股比例，可按生效日期保存。"""
+
+    __tablename__ = "company_shareholders"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    name = db.Column(db.String(128), nullable=False)
+    share_ratio = db.Column(db.Numeric(10, 6), nullable=False)
+    effective_from = db.Column(db.Date, nullable=False, default=date.today)
+    effective_to = db.Column(db.Date, nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", foreign_keys=[company_id])
+    user = db.relationship("User", foreign_keys=[user_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class DividendDeclaration(db.Model):
+    """公司股东分红决议。"""
+
+    __tablename__ = "dividend_declarations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    period_start = db.Column(db.Date, nullable=False)
+    period_end = db.Column(db.Date, nullable=False)
+    period_label = db.Column(db.String(128), nullable=False)
+    distributable_profit_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    total_dividend_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    corporate_income_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    reserve_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    status = db.Column(
+        db.String(16), nullable=False, default="planned", index=True
+    )  # planned / approved / paid / cancelled
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    approved_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    approved_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", foreign_keys=[company_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+    approved_by = db.relationship("User", foreign_keys=[approved_by_user_id])
+    payouts = db.relationship(
+        "DividendPayout",
+        back_populates="declaration",
+        cascade="all, delete-orphan",
+    )
+
+
+class DividendPayout(db.Model):
+    __tablename__ = "dividend_payouts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    declaration_id = db.Column(
+        db.Integer,
+        db.ForeignKey("dividend_declarations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    shareholder_id = db.Column(
+        db.Integer,
+        db.ForeignKey("company_shareholders.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    recipient_name = db.Column(db.String(128), nullable=False)
+    payout_type = db.Column(
+        db.String(24), nullable=False, default="shareholder_dividend"
+    )  # shareholder_dividend / project_bonus
+    gross_cents = db.Column(db.BigInteger, nullable=False)
+    tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    net_cents = db.Column(db.BigInteger, nullable=False)
+    status = db.Column(
+        db.String(16), nullable=False, default="planned", index=True
+    )  # planned / paid / cancelled
+    paid_at = db.Column(db.DateTime, nullable=True)
+    paid_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    voucher_filename = db.Column(db.String(256), nullable=True)
+    voucher_path = db.Column(db.String(512), nullable=True)
+    voucher_sha256 = db.Column(db.String(64), nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    declaration = db.relationship("DividendDeclaration", back_populates="payouts")
+    company = db.relationship("Company", foreign_keys=[company_id])
+    shareholder = db.relationship(
+        "CompanyShareholder", foreign_keys=[shareholder_id]
+    )
+    paid_by = db.relationship("User", foreign_keys=[paid_by_user_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class IntercompanyTransaction(db.Model):
+    """公司间转包/关联交易，仅用于集团合并抵消，不自动生成双方银行流水。"""
+
+    __tablename__ = "intercompany_transactions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    from_company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    to_company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    to_project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    title = db.Column(db.String(256), nullable=False)
+    amount_cents = db.Column(db.BigInteger, nullable=False)
+    occur_date = db.Column(db.Date, nullable=False, default=date.today, index=True)
+    status = db.Column(
+        db.String(16), nullable=False, default="settled", index=True
+    )  # planned / settled / cancelled
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    from_company = db.relationship(
+        "Company", foreign_keys=[from_company_id]
+    )
+    to_company = db.relationship("Company", foreign_keys=[to_company_id])
+    from_project = db.relationship("Project", foreign_keys=[from_project_id])
+    to_project = db.relationship("Project", foreign_keys=[to_project_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
 
 
 class TransactionEditApproval(db.Model):

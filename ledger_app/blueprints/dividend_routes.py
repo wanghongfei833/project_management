@@ -141,6 +141,7 @@ def project_dividend_post(project_id: int):
     # 创建一笔聚合支出流水
     tx = Transaction(
         project_id=p.id,
+        company_id=int(p.company_id) if p.company_id else active_company_id(),
         type=TransactionType.EXPENSE.value,
         amount_cents=int(total_amt),
         occur_date=date.today(),
@@ -155,7 +156,9 @@ def project_dividend_post(project_id: int):
 
     for u, amt in dividend_items:
         db.session.add(ProjectDividendDistribution(
-            transaction_id=tx.id, project_id=p.id,
+            transaction_id=tx.id,
+            project_id=p.id,
+            company_id=int(p.company_id) if p.company_id else active_company_id(),
             recipient_user_id=u.id, recipient_name=u.username,
             amount_cents=int(amt), created_by_user_id=current_user.id,
         ))

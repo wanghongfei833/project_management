@@ -3,9 +3,14 @@ from __future__ import annotations
 
 from flask import flash
 from flask_login import current_user
+from sqlalchemy import or_
 
 from ..extensions import db
 from ..models import Project, ProjectMember, Role, Transaction, User
+from .companies import (
+    get_active_company,
+    project_in_active_company,
+)
 
 
 
@@ -28,33 +33,71 @@ def _admin_user_ids() -> set[int]:
 
 
 def _accessible_projects_query():
-    """管理员可查全部项目；普通用户仅可查本人所在项目。"""
+    """当前公司范围内：管理员可查全部项目；普通用户仅查本人所在项目。"""
+    query = Project.query
+    active_company = get_active_company()
+    if active_company is not None:
+        if active_company.is_default:
+            query = query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            query = query.filter(Project.company_id == int(active_company.id))
     if is_admin():
-        return Project.query
-    return (
-        Project.query.join(ProjectMember, ProjectMember.project_id == Project.id)
-        .filter(ProjectMember.user_id == current_user.id)
-    )
+        return query
+    return query.join(
+        ProjectMember, ProjectMember.project_id == Project.id
+    ).filter(ProjectMember.user_id == current_user.id)
 
 
 def _accessible_member_project_ids_query():
     """非管理员：返回本人所在项目的 project_id 查询（单列）；管理员返回 None 表示不限制。"""
-    if is_admin():
-        return None
-    return db.session.query(ProjectMember.project_id).filter(
-        ProjectMember.user_id == current_user.id
+    query = (
+        db.session.query(ProjectMember.project_id)
+        .join(Project, Project.id == ProjectMember.project_id)
+        .filter(ProjectMember.user_id == current_user.id)
     )
+    active_company = get_active_company()
+    if active_company is not None:
+        if active_company.is_default:
+            query = query.filter(
+                or_(
+                    Project.company_id == int(active_company.id),
+                    Project.company_id.is_(None),
+                )
+            )
+        else:
+            query = query.filter(Project.company_id == int(active_company.id))
+    return query
 
 
 def _apply_transaction_project_access_filter(q):
     """将流水查询限制为当前用户可访问的项目（管理员不加限制）。"""
-    ids_q = _accessible_member_project_ids_query()
-    if ids_q is not None:
-        q = q.filter(Transaction.project_id.in_(ids_q))
+    active_company = get_active_company()
+    if active_company is not None:
+        if active_company.is_default:
+            q = q.filter(
+                or_(
+                    Transaction.company_id == int(active_company.id),
+                    Transaction.company_id.is_(None),
+                )
+            )
+        else:
+            q = q.filter(Transaction.company_id == int(active_company.id))
+    if not is_admin():
+        q = q.filter(
+            Transaction.project_id.in_(_accessible_member_project_ids_query())
+        )
     return q
 
 
 def _is_project_member(project_id: int, user_id: int) -> bool:
+    project = db.session.get(Project, int(project_id))
+    if project is None or not project_in_active_company(project):
+        return False
     return (
         ProjectMember.query.filter_by(project_id=project_id, user_id=user_id).first()
         is not None
@@ -131,6 +174,9 @@ def _check_project_open(project) -> bool:
 
 def _can_view_project(user_id: int, project_id: int) -> bool:
     """项目权限严格隔离：只允许当前项目成员，父子关系不授予访问权。"""
+    project = db.session.get(Project, int(project_id))
+    if project is None or not project_in_active_company(project):
+        return False
     return _is_project_member(int(project_id), int(user_id))
 
 

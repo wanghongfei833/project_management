@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑发票' if invoice else '登记发票' }} - {{ company.short_name }}{% endblock %}
+{% block content %}
+  <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+    <div>
+      <div class="small text-muted mb-1">
+        <a class="text-decoration-none" href="{{ url_for('main.invoices_list') }}">
+          <i class="bi bi-arrow-left me-1"></i>发票台账
+        </a>
+      </div>
+      <h1 class="h4 mb-1">{{ '编辑发票' if invoice else '登记发票' }}</h1>
+      <div class="text-muted small">当前公司：{{ company.name }}</div>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">返回发票台账</a>
+  </div>
+
+  <form method="post" enctype="multipart/form-data" class="card shadow-sm">
+    <div class="card-body">
+      {{ form.hidden_tag() }}
+      <div class="row g-3">
+        <div class="col-md-3">
+          <label class="form-label">{{ form.direction.label.text }} <span class="text-danger">*</span></label>
+          {{ form.direction(class="form-select", id="invoice_direction") }}
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.project_id.label.text }}</label>
+          {{ form.project_id(class="form-select") }}
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.invoice_type.label.text }} <span class="text-danger">*</span></label>
+          {{ form.invoice_type(class="form-select") }}
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.issue_date.label.text }} <span class="text-danger">*</span></label>
+          {{ form.issue_date(class="form-control") }}
+        </div>
+
+        <div class="col-md-3">
+          <label class="form-label">{{ form.invoice_code.label.text }}</label>
+          {{ form.invoice_code(class="form-control") }}
+          <div class="form-text">数电发票通常没有发票代码。</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.invoice_number.label.text }} <span class="text-danger">*</span></label>
+          {{ form.invoice_number(class="form-control") }}
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.total_yuan.label.text }} <span class="text-danger">*</span></label>
+          {{ form.total_yuan(class="form-control", id="invoice_total") }}
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">{{ form.tax_rate.label.text }}</label>
+          {{ form.tax_rate(class="form-select", id="invoice_tax_rate") }}
+        </div>
+
+        <div class="col-12">
+          <div class="alert alert-light border py-2 mb-0 small" id="invoice_calc_preview">
+            按价税合计和税率自动拆分未税金额与税额。
+          </div>
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label">{{ form.seller_name.label.text }}</label>
+          {{ form.seller_name(class="form-control") }}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">{{ form.seller_tax_no.label.text }}</label>
+          {{ form.seller_tax_no(class="form-control") }}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">{{ form.buyer_name.label.text }}</label>
+          {{ form.buyer_name(class="form-control") }}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">{{ form.buyer_tax_no.label.text }}</label>
+          {{ form.buyer_tax_no(class="form-control") }}
+        </div>
+
+        <div class="col-12">
+          <label class="form-label">{{ form.description.label.text }}</label>
+          {{ form.description(class="form-control") }}
+        </div>
+
+        <div class="col-md-4" id="invoice_deductible_wrap">
+          <label class="form-label">{{ form.is_deductible.label.text }}</label>
+          <div class="form-check mt-2">
+            {{ form.is_deductible(class="form-check-input") }}
+            <label class="form-check-label" for="is_deductible">该进项发票可抵扣</label>
+          </div>
+        </div>
+        <div class="col-md-8">
+          <label class="form-label">发票原件 / 扫描件</label>
+          <input type="file" name="invoice_files" class="form-control" multiple
+                 accept=".pdf,.ofd,.xml,.jpg,.jpeg,.png,.gif,.webp,.bmp">
+          <div class="form-text">支持 PDF、OFD、XML、图片；一张发票最多保留 10 个附件。</div>
+        </div>
+
+        <div class="col-12">
+          <label class="form-label">{{ form.note.label.text }}</label>
+          {{ form.note(class="form-control", rows="3") }}
+        </div>
+      </div>
+
+      <div class="mt-4 d-flex gap-2">
+        <button class="btn btn-primary" type="submit">{{ '保存修改' if invoice else '登记发票' }}</button>
+        <a class="btn btn-outline-secondary" href="{% if invoice %}{{ url_for('main.invoice_detail', invoice_id=invoice.id) }}{% else %}{{ url_for('main.invoices_list') }}{% endif %}">取消</a>
+      </div>
+    </div>
+  </form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var direction = document.getElementById('invoice_direction');
+    var deductibleWrap = document.getElementById('invoice_deductible_wrap');
+    var totalEl = document.getElementById('invoice_total');
+    var rateEl = document.getElementById('invoice_tax_rate');
+    var preview = document.getElementById('invoice_calc_preview');
+
+    function syncDeductible() {
+      if (!direction || !deductibleWrap) return;
+      deductibleWrap.classList.toggle('d-none', direction.value !== 'input');
+    }
+
+    function syncPreview() {
+      if (!preview || !totalEl || !rateEl) return;
+      var total = Number(String(totalEl.value || '').replace(/,/g, '')) || 0;
+      var rate = Number(rateEl.value) || 0;
+      var net = total / (1 + rate);
+      var tax = total - net;
+      preview.textContent = '按当前税率自动拆分：未税金额 ¥' + net.toFixed(2) + '，税额 ¥' + tax.toFixed(2) + '，价税合计 ¥' + total.toFixed(2) + '。';
+    }
+
+    if (direction) direction.addEventListener('change', syncDeductible);
+    if (totalEl) totalEl.addEventListener('input', syncPreview);
+    if (rateEl) rateEl.addEventListener('change', syncPreview);
+    syncDeductible();
+    syncPreview();
+  })();
+</script>
+{% endblock %}

@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+{% block title %}发票台账 - {{ company.short_name }}{% endblock %}
+{% block content %}
+<style>
+  .invoice-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .8rem;
+  }
+  .invoice-summary-card {
+    padding: .9rem 1rem;
+    border: 1px solid #e3e9f0;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 3px 12px rgba(23, 32, 51, .04);
+  }
+  .invoice-summary-card .label { color: #778391; font-size: .72rem; font-weight: 650; }
+  .invoice-summary-card .value { margin-top: .22rem; color: #243445; font-size: 1.12rem; font-weight: 750; }
+  .invoice-badge {
+    display: inline-flex;
+    padding: .16rem .45rem;
+    border-radius: 999px;
+    font-size: .68rem;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .invoice-badge.green { color: #087a43; background: #e1f4e9; }
+  .invoice-badge.blue { color: #1e5f8d; background: #e7f2f9; }
+  .invoice-badge.amber { color: #946000; background: #fff1d5; }
+  .invoice-badge.gray { color: #64707e; background: #edf0f3; }
+  @media (max-width: 991.98px) {
+    .invoice-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">当前公司：{{ company.name }}</div>
+    <h1 class="h4 mb-1"><i class="bi bi-receipt-cutoff me-1"></i>发票台账</h1>
+    <div class="text-muted small">登记进项、销项发票，关联项目、流水和外包项，统计税额与缺票情况。</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.invoices_new', direction='input') }}">
+      <i class="bi bi-download me-1"></i>登记进项发票
+    </a>
+    <a class="btn btn-sm btn-primary" href="{{ url_for('main.invoices_new', direction='output') }}">
+      <i class="bi bi-upload me-1"></i>登记销项发票
+    </a>
+  </div>
+</div>
+
+<div class="invoice-summary-grid mb-3">
+  <div class="invoice-summary-card">
+    <div class="label">销项发票价税合计</div>
+    <div class="value">¥ {{ summary.output_total|money }}</div>
+  </div>
+  <div class="invoice-summary-card">
+    <div class="label">进项发票价税合计</div>
+    <div class="value">¥ {{ summary.input_total|money }}</div>
+  </div>
+  <div class="invoice-summary-card">
+    <div class="label">可抵扣进项税额（管理参考）</div>
+    <div class="value text-success">¥ {{ summary.input_deductible_tax|money }}</div>
+  </div>
+  <div class="invoice-summary-card">
+    <div class="label">待核验发票</div>
+    <div class="value text-warning-emphasis">{{ summary.pending_count }} 张</div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body py-3">
+    <form method="get" class="row g-2 align-items-end">
+      <div class="col-md-2">
+        <label class="form-label small text-muted">方向</label>
+        <select name="direction" class="form-select form-select-sm">
+          <option value="">全部</option>
+          {% for value, label in direction_labels.items() %}
+            <option value="{{ value }}" {% if filters.direction == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small text-muted">状态</label>
+        <select name="status" class="form-select form-select-sm">
+          <option value="">全部</option>
+          {% for value, label in status_labels.items() %}
+            <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small text-muted">项目</label>
+        <select name="project_id" class="form-select form-select-sm">
+          <option value="">全部项目</option>
+          {% for p in projects %}
+            <option value="{{ p.id }}" {% if filters.project_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small text-muted">搜索</label>
+        <input name="q" class="form-control form-control-sm" value="{{ filters.q }}" placeholder="发票号码、对方、摘要">
+      </div>
+      <div class="col-md-2 d-flex gap-2">
+        <button class="btn btn-sm btn-primary" type="submit">筛选</button>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">重置</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if pending_invoice_transactions %}
+  <div class="card shadow-sm mb-3">
+    <div class="card-header fw-semibold">
+      <i class="bi bi-exclamation-circle text-warning me-1"></i>
+      待开票 / 待收票流水（{{ pending_invoice_transactions|length }}）
+    </div>
+    <div class="table-responsive">
+      <table class="table data-table align-middle mb-0">
+        <thead>
+          <tr><th>日期</th><th>项目</th><th>类型</th><th>对方</th><th class="text-end">金额</th><th>待处理</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for tx in pending_invoice_transactions %}
+            <tr>
+              <td class="text-nowrap">{{ tx.occur_date }}</td>
+              <td>{{ tx.project.name if tx.project else '—' }}</td>
+              <td>{{ '收入' if tx.type == 'income' else '支出' }}</td>
+              <td>{{ tx.counterparty or '—' }}<div class="cell-sub">{{ tx.note or '' }}</div></td>
+              <td class="text-end fw-semibold">¥ {{ tx.amount_cents|money }}</td>
+              <td>
+                <span class="invoice-badge amber">
+                  {{ '待开票' if tx.invoice_status == 'pending_output' else '待收票' }}
+                </span>
+              </td>
+              <td class="text-end">
+                {% if tx.project %}
+                  <a class="btn btn-sm btn-outline-secondary py-0" href="{{ url_for('main.project_detail', project_id=tx.project.id) }}">查看项目</a>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{% endif %}
+
+<div class="card shadow-sm">
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>开票日期</th>
+          <th>方向</th>
+          <th>发票类型 / 号码</th>
+          <th>销售方 / 购买方</th>
+          <th>关联项目</th>
+          <th class="text-end">未税金额</th>
+          <th class="text-end">税额</th>
+          <th class="text-end">价税合计</th>
+          <th>状态</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for inv in invoices %}
+          <tr>
+            <td class="text-nowrap">{{ inv.issue_date }}</td>
+            <td>
+              <span class="invoice-badge {{ 'blue' if inv.direction == 'input' else 'green' }}">
+                {{ direction_labels.get(inv.direction, inv.direction) }}
+              </span>
+              {% if inv.is_red %}<span class="invoice-badge gray ms-1">红字</span>{% endif %}
+            </td>
+            <td>
+              <div class="fw-semibold">{{ type_labels.get(inv.invoice_type, inv.invoice_type) }}</div>
+              <div class="cell-sub">No. {{ inv.invoice_number }}{% if inv.invoice_code %} · {{ inv.invoice_code }}{% endif %}</div>
+            </td>
+            <td>
+              <div class="small">销：{{ inv.seller_name or '—' }}</div>
+              <div class="cell-sub">购：{{ inv.buyer_name or '—' }}</div>
+            </td>
+            <td>
+              {% if inv.project %}
+                <a class="text-decoration-none" href="{{ url_for('main.project_detail', project_id=inv.project.id) }}">{{ inv.project.name }}</a>
+              {% else %}
+                <span class="text-muted">未关联</span>
+              {% endif %}
+            </td>
+            <td class="text-end">¥ {{ inv.amount_excl_tax_cents|money }}</td>
+            <td class="text-end">¥ {{ inv.tax_amount_cents|money }}</td>
+            <td class="text-end fw-semibold">¥ {{ inv.total_cents|money }}</td>
+            <td>
+              <span class="invoice-badge {{ status_classes.get(inv.status, 'gray') }}">
+                {{ status_labels.get(inv.status, inv.status) }}
+              </span>
+              {% if inv.direction == 'input' and inv.is_deductible %}
+                <div class="cell-sub">可抵扣</div>
+              {% endif %}
+            </td>
+            <td class="text-end">
+              <a class="btn btn-sm btn-outline-secondary py-0" href="{{ url_for('main.invoice_detail', invoice_id=inv.id) }}">查看</a>
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="10" class="text-center text-muted py-4">暂无符合条件的发票</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

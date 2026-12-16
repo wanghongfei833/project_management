@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block title %}公司利润 - {{ company.short_name }}{% endblock %}
+{% block content %}
+<style>
+  .company-profit-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; }
+  .company-profit-card { padding: .85rem .95rem; border: 1px solid #e3e9f0; border-radius: 12px; background: #fff; box-shadow: 0 3px 12px rgba(23,32,51,.04); }
+  .company-profit-card .label { color: #768291; font-size: .7rem; font-weight: 650; }
+  .company-profit-card .value { margin-top: .22rem; color: #263647; font-size: 1.05rem; font-weight: 750; }
+  @media (max-width: 991.98px) { .company-profit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">{{ company.name }} · 当前口径：{{ '一般纳税人' if report.tax_profile.taxpayer_type == 'general' else '小规模纳税人' }}</div>
+    <h1 class="h4 mb-1"><i class="bi bi-graph-up-arrow me-1"></i>公司利润核算</h1>
+    <div class="text-muted small">项目利润用于经营分析，增值税和企业所得税按公司整体口径测算，实际申报以财务/税务为准。</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">查看发票台账</a>
+    <a class="btn btn-sm btn-primary" href="{{ url_for('main.company_dividends_page', start=start_date.isoformat(), end=end_date.isoformat()) }}">分红与到手核算</a>
+  </div>
+</div>
+
+<form method="get" class="card shadow-sm mb-3">
+  <div class="card-body py-2 d-flex align-items-end gap-2 flex-wrap">
+    <div>
+      <label class="form-label small text-muted mb-1">利润期间开始</label>
+      <input type="date" name="start" class="form-control form-control-sm" value="{{ start_date }}">
+    </div>
+    <div>
+      <label class="form-label small text-muted mb-1">结束</label>
+      <input type="date" name="end" class="form-control form-control-sm" value="{{ end_date }}">
+    </div>
+    <button class="btn btn-sm btn-primary" type="submit">重新计算</button>
+  </div>
+</form>
+
+<div class="company-profit-grid mb-3">
+  <div class="company-profit-card">
+    <div class="label">项目不含税收入</div>
+    <div class="value">¥ {{ report.revenue_ex_vat_cents|money }}</div>
+    <div class="small text-muted mt-1">含税流水 ¥{{ report.gross_revenue_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">项目计税成本</div>
+    <div class="value">¥ {{ report.cost_ex_vat_cents|money }}</div>
+    <div class="small text-muted mt-1">含税支出 ¥{{ report.gross_cost_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">项目毛利</div>
+    <div class="value">¥ {{ report.gross_profit_cents|money }}</div>
+    <div class="small text-muted mt-1">现金利润 ¥{{ report.cash_profit_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">估算增值税</div>
+    <div class="value text-primary">¥ {{ report.vat_payable_cents|money }}</div>
+    <div class="small text-muted mt-1">销项 ¥{{ report.output_tax_cents|money }} · 可抵扣进项 ¥{{ report.deductible_input_tax_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">附加税估算</div>
+    <div class="value">¥ {{ report.surtax_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">公司经营费用</div>
+    <div class="value">¥ {{ report.operating_expense_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">企业所得税估算</div>
+    <div class="value">¥ {{ report.corporate_income_tax_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">公司税后利润</div>
+    <div class="value {% if report.net_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ report.net_profit_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">法定盈余公积</div>
+    <div class="value">¥ {{ report.statutory_reserve_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">可分配利润</div>
+    <div class="value text-success">¥ {{ report.distributable_profit_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">已宣告分红</div>
+    <div class="value">¥ {{ report.declared_dividend_cents|money }}</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">剩余可分配利润</div>
+    <div class="value text-success">¥ {{ report.remaining_distributable_cents|money }}</div>
+  </div>
+</div>
+
+{% if report.input_tax_carryforward_cents > 0 %}
+  <div class="alert alert-info py-2 small">
+    当前可抵扣进项税大于销项税，估算留抵税额为 <strong>¥ {{ report.input_tax_carryforward_cents|money }}</strong>。
+  </div>
+{% endif %}
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">项目利润明细</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>项目</th>
+          <th class="text-end">不含税收入</th>
+          <th class="text-end">计税成本</th>
+          <th class="text-end">销项税</th>
+          <th class="text-end">可抵扣进项</th>
+          <th class="text-end">估算附加税</th>
+          <th class="text-end">经营利润</th>
+          <th class="text-end">现金利润</th>
+          <th>未开票/待收票</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in report.project_rows %}
+          <tr>
+            <td><a class="text-decoration-none fw-semibold" href="{{ url_for('main.project_detail', project_id=row.project.id) }}">{{ row.project.name }}</a></td>
+            <td class="text-end">¥ {{ row.revenue_ex_vat_cents|money }}</td>
+            <td class="text-end">¥ {{ row.cost_ex_vat_cents|money }}</td>
+            <td class="text-end">¥ {{ row.output_tax_cents|money }}</td>
+            <td class="text-end">¥ {{ row.deductible_input_tax_cents|money }}</td>
+            <td class="text-end">¥ {{ row.estimated_surtax_cents|money }}</td>
+            <td class="text-end fw-semibold {% if row.operating_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ row.operating_profit_cents|money }}</td>
+            <td class="text-end fw-semibold">¥ {{ row.cash_profit_cents|money }}</td>
+            <td class="small text-muted">
+              收入 ¥{{ row.uninvoiced_income_cents|money }}<br>
+              支出 ¥{{ row.uninvoiced_expense_cents|money }}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="9" class="text-center text-muted py-4">当前公司还没有项目</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold">公司经营费用</div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('main.company_expense_new') }}" class="row g-2 align-items-end mb-3">
+      {{ expense_form.hidden_tag() }}
+      <div class="col-md-2">
+        <label class="form-label small">{{ expense_form.category.label.text }}</label>
+        {{ expense_form.category(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ expense_form.title.label.text }}</label>
+        {{ expense_form.title(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ expense_form.amount_yuan.label.text }}</label>
+        {{ expense_form.amount_yuan(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ expense_form.occur_date.label.text }}</label>
+        {{ expense_form.occur_date(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-1">
+        <div class="form-check mb-1">
+          {{ expense_form.settled(class="form-check-input") }}
+          <label class="form-check-label small">已支付</label>
+        </div>
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-sm btn-primary w-100" type="submit">添加费用</button>
+      </div>
+    </form>
+    <div class="table-responsive">
+      <table class="table data-table align-middle mb-0">
+        <thead><tr><th>日期</th><th>类别</th><th>说明</th><th class="text-end">金额</th><th>状态</th><th>备注</th><th></th></tr></thead>
+        <tbody>
+          {% for expense in expenses %}
+            <tr>
+              <td>{{ expense.occur_date }}</td>
+              <td>{{ expense.category }}</td>
+              <td>{{ expense.title }}</td>
+              <td class="text-end">¥ {{ expense.amount_cents|money }}</td>
+              <td>{{ '已支付' if expense.settled else '未支付' }}</td>
+              <td class="small text-muted">{{ expense.note or '—' }}</td>
+              <td class="text-end">
+                <form method="post" action="{{ url_for('main.company_expense_delete', expense_id=expense.id) }}" onsubmit="return confirm('确认删除该费用？');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-danger py-0" type="submit">删除</button>
+                </form>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-3">暂无公司经营费用</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

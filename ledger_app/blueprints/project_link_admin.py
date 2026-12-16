@@ -14,11 +14,21 @@ def _require_super_admin():
 def project_links_admin():
     if not _require_super_admin():
         return redirect(url_for("main.dashboard"))
-    projects = Project.query.order_by(Project.name.asc()).all()
+    company = get_active_company()
+    projects = (
+        company_projects(int(company.id), company)
+        if company is not None
+        else []
+    )
+    project_ids = [int(p.id) for p in projects]
     links = (
-        ProjectLink.query.order_by(
-            ProjectLink.status.asc(), ProjectLink.id.desc()
-        ).all()
+        ProjectLink.query.filter(
+            ProjectLink.parent_project_id.in_(project_ids)
+        )
+        .order_by(ProjectLink.status.asc(), ProjectLink.id.desc())
+        .all()
+        if project_ids
+        else []
     )
     parent_summaries = {
         int(p.id): project_link_summary(int(p.id)) for p in projects
@@ -42,6 +52,18 @@ def project_link_attach():
     child_id = request.form.get("child_project_id", type=int)
     if not parent_id or not child_id:
         flash("请选择父项目和子项目", "warning")
+        return redirect(url_for("main.project_links_admin"))
+    company = get_active_company()
+    allowed_ids = {
+        int(p.id)
+        for p in (
+            company_projects(int(company.id), company)
+            if company is not None
+            else []
+        )
+    }
+    if parent_id not in allowed_ids or child_id not in allowed_ids:
+        flash("只能在当前公司内部建立项目关联", "danger")
         return redirect(url_for("main.project_links_admin"))
     try:
         start = request.form.get("start_date", "").strip()
@@ -72,6 +94,15 @@ def project_link_end(link_id: int):
     link = db.session.get(ProjectLink, int(link_id))
     if link is None or link.status != "active":
         flash("关联不存在或已经结束", "warning")
+        return redirect(url_for("main.project_links_admin"))
+    company = get_active_company()
+    parent_project = db.session.get(Project, int(link.parent_project_id))
+    if (
+        company is None
+        or parent_project is None
+        or not project_in_active_company(parent_project)
+    ):
+        flash("不能操作其他公司的项目关联", "danger")
         return redirect(url_for("main.project_links_admin"))
     link.status = "ended"
     link.end_date = date.today()

@@ -79,6 +79,170 @@ def _execute_transaction_delete_request(
     )
 
 
+def _parse_transaction_invoice_form(
+    *,
+    project: Project,
+    tx_type: str,
+    tx_amount_cents: int,
+    counterparty: str | None,
+) -> tuple[dict | None, str | None, str | None]:
+    """解析随收入/支出一起提交的发票信息。返回（数据、流水状态、错误）。"""
+    raw_status = (request.form.get("invoice_status") or "none").strip()
+    if raw_status not in ("none", "pending", "done"):
+        return None, "none", "发票状态无效"
+    if tx_type == TransactionType.INCOME.value:
+        pending_status = "pending_output"
+        direction = "output"
+    else:
+        pending_status = "pending_input"
+        direction = "input"
+    if raw_status == "none":
+        return None, "none", None
+    if raw_status == "pending":
+        return None, pending_status, None
+
+    invoice_number = (request.form.get("invoice_number") or "").strip()
+    if not invoice_number:
+        return None, "none", "选择已开票/已收票时，必须填写发票号码"
+    invoice_type = (request.form.get("invoice_type") or "other").strip()
+    if invoice_type not in INVOICE_TYPES:
+        return None, "none", "发票类型无效"
+    invoice_code = (request.form.get("invoice_code") or "").strip() or None
+    company_id = int(project.company_id) if project.company_id else active_company_id()
+    if company_id:
+        duplicate = find_duplicate_invoice(
+            company_id, direction, invoice_code, invoice_number
+        )
+        if duplicate is not None:
+            return (
+                None,
+                "none",
+                f"重复发票：当前公司已经登记过发票号码 {invoice_number}",
+            )
+    try:
+        invoice_date = (
+            date.fromisoformat((request.form.get("invoice_date") or "").strip())
+            if (request.form.get("invoice_date") or "").strip()
+            else date.today()
+        )
+    except ValueError:
+        return None, "none", "开票日期格式不正确"
+    tax_rate = normalize_tax_rate(request.form.get("invoice_tax_rate") or 0)
+    raw_amount = (request.form.get("invoice_amount_yuan") or "").strip()
+    try:
+        invoice_total_cents = (
+            yuan_to_cents(raw_amount)
+            if raw_amount
+            else int(tx_amount_cents)
+        )
+    except Exception:
+        return None, "none", "发票金额格式不正确"
+    if invoice_total_cents <= 0:
+        return None, "none", "发票金额必须大于 0"
+    if invoice_total_cents > int(tx_amount_cents):
+        return (
+            None,
+            "none",
+            "本笔流水登记的发票金额不能大于流水金额；如一张发票对应多笔流水，请在发票台账登记后分别归集",
+        )
+    company = db.session.get(Company, company_id) if company_id else None
+    if direction == "output":
+        seller_name = company.name if company else None
+        seller_tax_no = company.tax_no if company else None
+        buyer_name = counterparty or "客户"
+        buyer_tax_no = None
+        deductible = False
+    else:
+        seller_name = counterparty or "供应商"
+        seller_tax_no = None
+        buyer_name = company.name if company else None
+        buyer_tax_no = company.tax_no if company else None
+        deductible = bool(request.form.get("invoice_deductible"))
+    net_cents, tax_cents, total_cents = split_gross_amount(
+        invoice_total_cents, tax_rate
+    )
+    return (
+        {
+            "company_id": company_id,
+            "direction": direction,
+            "invoice_type": invoice_type,
+            "invoice_code": invoice_code,
+            "invoice_number": invoice_number,
+            "issue_date": invoice_date,
+            "seller_name": seller_name,
+            "seller_tax_no": seller_tax_no,
+            "buyer_name": buyer_name,
+            "buyer_tax_no": buyer_tax_no,
+            "description": (counterparty or "")[:512] or None,
+            "amount_excl_tax_cents": net_cents,
+            "tax_rate": tax_rate,
+            "tax_amount_cents": tax_cents,
+            "total_cents": total_cents,
+            "is_deductible": deductible,
+        },
+        "done",
+        None,
+    )
+
+
+def _create_invoice_for_transaction(
+    *,
+    tx: Transaction,
+    project: Project,
+    data: dict,
+    outsourcing_item: ProjectOutsourcingItem | None,
+) -> tuple[Invoice, int]:
+    invoice = Invoice(
+        company_id=int(
+            data["company_id"]
+            or tx.company_id
+            or project.company_id
+            or active_company_id()
+        ),
+        project_id=int(project.id),
+        outsourcing_item_id=(
+            int(outsourcing_item.id)
+            if outsourcing_item is not None and data["direction"] == "input"
+            else None
+        ),
+        direction=data["direction"],
+        invoice_type=data["invoice_type"],
+        invoice_code=data["invoice_code"],
+        invoice_number=data["invoice_number"],
+        issue_date=data["issue_date"],
+        seller_name=data["seller_name"],
+        seller_tax_no=data["seller_tax_no"],
+        buyer_name=data["buyer_name"],
+        buyer_tax_no=data["buyer_tax_no"],
+        description=data["description"],
+        amount_excl_tax_cents=int(data["amount_excl_tax_cents"]),
+        tax_rate=data["tax_rate"],
+        tax_amount_cents=int(data["tax_amount_cents"]),
+        total_cents=int(data["total_cents"]),
+        is_deductible=bool(data["is_deductible"]),
+        status="pending",
+        is_red=False,
+        created_by_user_id=int(current_user.id),
+    )
+    db.session.add(invoice)
+    db.session.flush()
+    attached = save_invoice_attachments(invoice, field_name="invoice_files")
+    create_invoice_allocation(
+        invoice,
+        total_cents=int(data["total_cents"]),
+        transaction=tx,
+        project_id=int(project.id),
+        outsourcing_item_id=(
+            int(outsourcing_item.id)
+            if outsourcing_item is not None and data["direction"] == "input"
+            else None
+        ),
+        note="随收入/支出登记发票",
+        created_by_user_id=int(current_user.id),
+    )
+    return invoice, attached
+
+
 
 @bp.get("/transactions")
 @login_required
@@ -263,6 +427,11 @@ def transactions_new():
             outsourcing_item=outsourcing_item,
             outsourcing_summary=outsourcing_summary,
             outsourcing_counterparty=CP_EXPENSE_OUTSOURCING,
+            invoice_tax_rates=INVOICE_TAX_RATE_CHOICES,
+            invoice_types=[
+                (key, label) for key, label in INVOICE_TYPES.items()
+            ],
+            today=date.today(),
             return_url=return_url,
         )
 
@@ -300,6 +469,23 @@ def transactions_new():
         is_workflow_expense = tx_type == TransactionType.EXPENSE.value
         # 任何账号发起的事项都先进入待审批，不自动记发起人同意。
         tx_status = "pending"
+        tx_amount_cents = yuan_to_cents(form.amount_yuan.data)
+        invoice_counterparty = (
+            outsourcing_item.vendor_name
+            if outsourcing_item is not None
+            else (counterparty or "")
+        )
+        invoice_data, tx_invoice_status, invoice_error = (
+            _parse_transaction_invoice_form(
+                project=p,
+                tx_type=tx_type,
+                tx_amount_cents=int(tx_amount_cents),
+                counterparty=invoice_counterparty,
+            )
+        )
+        if invoice_error:
+            flash(invoice_error, "danger")
+            return _render_form()
         if is_workflow_expense:
             tx_settled = False
             payment_status = PAYMENT_PENDING
@@ -314,8 +500,14 @@ def transactions_new():
                 f"（{outsourcing_item.vendor_name}）"
             )
         tx = Transaction(
-            project_id=pid, status=tx_status, type=tx_type,
-            amount_cents=yuan_to_cents(form.amount_yuan.data),
+            project_id=pid,
+            company_id=(
+                int(p.company_id)
+                if p.company_id
+                else active_company_id()
+            ),
+            status=tx_status, type=tx_type,
+            amount_cents=int(tx_amount_cents),
             occur_date=form.occur_date.data, settled=tx_settled,
             fund_account=form.fund_account.data,
             payment_status=payment_status,
@@ -326,6 +518,7 @@ def transactions_new():
                 else None
             ),
             note=note_value or None, created_by_user_id=current_user.id,
+            invoice_status=tx_invoice_status or "none",
         )
         db.session.add(tx)
         db.session.flush()
@@ -345,6 +538,7 @@ def transactions_new():
                 ProjectOutsourcingPayment(
                     outsourcing_id=int(outsourcing_item.id),
                     project_id=pid,
+                    company_id=int(tx.company_id or 0) or None,
                     transaction_id=int(tx.id),
                     linked_by_user_id=int(current_user.id),
                 )
@@ -368,10 +562,33 @@ def transactions_new():
                     f"transaction_id={tx.id};request_id={creq.id}"
                 ),
             )
+        if invoice_data is not None:
+            created_invoice, invoice_attached = _create_invoice_for_transaction(
+                tx=tx,
+                project=p,
+                data=invoice_data,
+                outsourcing_item=outsourcing_item,
+            )
+            _log_project_activity(
+                pid,
+                "invoice.create",
+                f"随流水登记发票 {created_invoice.invoice_number}："
+                f"{INVOICE_DIRECTIONS.get(created_invoice.direction)} "
+                f"¥{format_cents(int(created_invoice.total_cents))}",
+                detail=f"invoice_id={created_invoice.id};transaction_id={tx.id}",
+            )
+        else:
+            created_invoice = None
+            invoice_attached = 0
         db.session.commit()
         if outsourcing_item is not None:
             flash(
-                "已提交外包转款申请；审批通过并完成财务打款后，才计入外包已转出。",
+                "已提交外包转款申请；审批通过并完成财务打款后，才计入外包已转出。"
+                + (
+                    f" 已登记发票 {created_invoice.invoice_number}。"
+                    if created_invoice is not None
+                    else ""
+                ),
                 "success",
             )
         else:
@@ -379,7 +596,12 @@ def transactions_new():
                 "已提交付款申请，待项目成员全部普通同意或负责人/管理员审核通过后，"
                 "进入财务打款。"
                 if is_workflow_expense
-                else "已提交新增流水申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。",
+                else "已提交新增流水申请，待项目成员全部普通同意或负责人/管理员审核通过后生效。"
+                + (
+                    f" 已登记发票 {created_invoice.invoice_number}。"
+                    if created_invoice is not None
+                    else ""
+                ),
                 "success",
             )
         if outsourcing_item is not None:
