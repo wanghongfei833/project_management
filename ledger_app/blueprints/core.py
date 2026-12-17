@@ -82,6 +82,8 @@ def _honor_next_redirect(response):
     """让「待办页」的表单在操作后跳回原页面（仅接受站内路径）。"""
     if response.status_code not in (301, 302, 303, 307, 308):
         return response
+    if request.endpoint == "main.switch_company":
+        return response
     target = (request.form.get("next") or "").strip()
     if (
         target.startswith("/")
@@ -89,6 +91,13 @@ def _honor_next_redirect(response):
         and "\n" not in target
         and "\r" not in target
     ):
+        prefix = (request.script_root or "").rstrip("/")
+        if (
+            prefix
+            and target != prefix
+            and not target.startswith(prefix + "/")
+        ):
+            target = prefix + ("/" if target == "/" else target)
         response.headers["Location"] = target
     return response
 

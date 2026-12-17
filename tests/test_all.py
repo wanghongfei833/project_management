@@ -4425,6 +4425,21 @@ class TestMultiCompanyFinanceSuite:
         assert response.status_code == expect_code
         return response
 
+    def test_company_switch_redirect_stays_inside_pm_prefix(self, client):
+        seed = get_seed()
+        login(client, "wang")
+        response = client.post(
+            "/companies/switch",
+            data={
+                "company_id": seed["companies"]["B"],
+                "next": "/",
+            },
+            headers={"X-Forwarded-Prefix": "/PM"},
+            follow_redirects=False,
+        )
+        assert response.status_code in (301, 302, 303, 307, 308)
+        assert response.headers["Location"] == "/PM/"
+
     def test_invoice_ledger_quick_entry_and_duplicate_detection(self, client):
         seed = get_seed()
         company = self._company(

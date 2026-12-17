@@ -469,7 +469,6 @@
                       <form method="post" action="{{ url_for('main.switch_company') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="company_id" value="{{ company.id }}">
-                        <input type="hidden" name="next" value="{{ request.full_path }}">
                         <button type="submit" class="dropdown-item {% if active_company and company.id == active_company.id %}active{% endif %}">
                           {{ company.name }}
                           <span class="small text-muted ms-1">{% if company.taxpayer_type == 'general' %}一般纳税人{% else %}小规模{% endif %}</span>

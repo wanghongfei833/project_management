@@ -70,15 +70,8 @@ def switch_company():
         abort(404)
     session["active_company_id"] = int(company.id)
     flash(f"已切换到 {company.name}", "success")
-    next_url = (request.form.get("next") or "").strip()
-    if not (
-        next_url.startswith("/")
-        and not next_url.startswith("//")
-        and "\r" not in next_url
-        and "\n" not in next_url
-    ):
-        next_url = url_for("main.dashboard")
-    return redirect(next_url)
+    # 公司切换后固定进入新公司的仪表盘，避免带着旧公司的项目 URL 跳转。
+    return redirect(url_for("main.dashboard"))
 
 
 @bp.get("/admin/companies")
