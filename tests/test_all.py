@@ -4797,10 +4797,14 @@ class TestMultiCompanyFinanceSuite:
         assert row.revenue_ex_vat_cents == 44_247_788
         assert row.gross_profit_cents == 44_247_788
         assert row.output_tax_cents == 5_752_212
+        assert row.deductible_input_tax_cents == 0
+        assert row.vat_payable_cents == 5_752_212
         assert row.estimated_surtax_cents == 690_265
         assert row.operating_profit_cents == 43_557_523
         assert row.uninvoiced_income_cents == 50_000_000
         assert row.default_vat_rate == Decimal("0.13")
+        assert row.surtax_rate == Decimal("0.12")
+        assert row.taxpayer_type == "general"
 
         html = client.get(f"/projects/{project.id}").get_data(as_text=True)
         assert "已实现净利润" not in html
@@ -4808,6 +4812,10 @@ class TestMultiCompanyFinanceSuite:
         assert "442,477.88" in html
         assert "435,575.23" in html
         assert "尚未关联发票" in html
+        assert 'data-bs-target="#profitCalcModal"' in html
+        assert "57,522.12" in html
+        assert "6,902.65" in html
+        assert "价税分离" in html
 
     def test_tax_period_snapshot_is_immutable_and_duplicate_safe(self, client):
         seed = get_seed()

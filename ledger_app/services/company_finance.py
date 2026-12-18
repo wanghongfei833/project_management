@@ -39,12 +39,15 @@ class ProjectProfitRow:
     output_tax_cents: int
     input_tax_cents: int
     deductible_input_tax_cents: int
+    vat_payable_cents: int
     estimated_surtax_cents: int
     cash_profit_cents: int
     operating_profit_cents: int
     uninvoiced_income_cents: int
     uninvoiced_expense_cents: int
     default_vat_rate: Decimal
+    surtax_rate: Decimal
+    taxpayer_type: str
 
 
 @dataclass(frozen=True)
@@ -195,12 +198,15 @@ def _project_profit_row(
         output_tax_cents=int(output_tax),
         input_tax_cents=int(input_tax),
         deductible_input_tax_cents=int(deductible_input_tax),
+        vat_payable_cents=int(project_vat),
         estimated_surtax_cents=int(estimated_surtax),
         cash_profit_cents=int(cash_received - cash_paid),
         operating_profit_cents=int(operating_profit),
         uninvoiced_income_cents=max(gross_revenue - allocated_output, 0),
         uninvoiced_expense_cents=max(gross_cost - allocated_input, 0),
         default_vat_rate=default_vat_rate,
+        surtax_rate=surtax_rate,
+        taxpayer_type=taxpayer_type,
     )
 
 
@@ -451,6 +457,7 @@ def company_tax_snapshot_payload(
                 "deductible_input_tax_cents": int(
                     row.deductible_input_tax_cents
                 ),
+                "vat_payable_cents": int(row.vat_payable_cents),
                 "estimated_surtax_cents": int(
                     row.estimated_surtax_cents
                 ),

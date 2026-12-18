@@ -232,6 +232,52 @@
     font-size: .76rem;
     font-weight: 600;
   }
+  .profit-detail-btn {
+    border: 1px solid #e5c88a;
+    border-radius: 999px;
+    background: #fff9ec;
+    color: #845100;
+    font-size: .68rem;
+    font-weight: 650;
+    line-height: 1.2;
+    padding: .2rem .52rem;
+  }
+  .profit-detail-btn:hover {
+    background: #fff2cf;
+    color: #694000;
+  }
+  .profit-calc-table {
+    margin-bottom: 0;
+  }
+  .profit-calc-table td {
+    padding: .58rem .45rem;
+    vertical-align: top;
+  }
+  .profit-calc-table .calc-step {
+    width: 36%;
+    color: #27384a;
+    font-weight: 600;
+  }
+  .profit-calc-table .calc-amount {
+    width: 24%;
+    white-space: nowrap;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+  }
+  .profit-calc-table .calc-note {
+    color: #778391;
+    font-size: .76rem;
+  }
+  .profit-calc-table tr.calc-result td {
+    background: #f5f8fb;
+    font-weight: 700;
+  }
+  .profit-calc-table tr.calc-final td {
+    background: #fff6e2;
+    color: #764600;
+    font-weight: 750;
+  }
   .project-kpi-value {
     margin-top: .42rem;
     color: var(--project-ink);
@@ -799,7 +845,12 @@
             <div class="project-kpi-note">客户侧剩余应收 ¥ {{ remaining_gross_cents|money }}</div>
           </div>
           <div class="project-kpi is-amber">
-            <div class="project-kpi-label">项目估算营业利润</div>
+            <div class="d-flex align-items-center justify-content-between gap-2">
+              <div class="project-kpi-label">项目估算营业利润</div>
+              <button class="profit-detail-btn" type="button" data-bs-toggle="modal" data-bs-target="#profitCalcModal">
+                <i class="bi bi-list-ul me-1"></i>详情
+              </button>
+            </div>
             <div class="project-kpi-value">¥ {{ project_profit.operating_profit_cents|money }}</div>
             <div class="project-kpi-note">不含税收入 ¥ {{ project_profit.revenue_ex_vat_cents|money }} · 现金结余 ¥ {{ profit_realized_cents|money }}</div>
           </div>
@@ -1507,6 +1558,95 @@
             </div>
           </form>
         {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="profitCalcModal" tabindex="-1" aria-labelledby="profitCalcModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title" id="profitCalcModalLabel">项目估算营业利润 · 计算过程</h5>
+            <div class="small text-muted mt-1">按当前项目已生效流水及对应发票/公司税务档案实时测算</div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-light border py-2 small">
+            <div>
+              当前口径：<strong>{{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}</strong>
+              · 默认税率 <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong>
+              · 附加税合计率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
+            </div>
+            {% if project_profit.uninvoiced_income_cents > 0 %}
+              <div class="text-warning-emphasis mt-1">
+                其中 ¥ {{ project_profit.uninvoiced_income_cents|money }} 尚未关联发票，税额暂按默认税率估算。
+              </div>
+            {% endif %}
+          </div>
+
+          <div class="alert alert-primary-subtle border py-2 small">
+            {% if project_profit.taxpayer_type == 'general' %}
+              估算应纳增值税 = 销项税额 ¥ {{ project_profit.output_tax_cents|money }}
+              − 可抵扣进项税 ¥ {{ project_profit.deductible_input_tax_cents|money }}
+              = <strong>¥ {{ project_profit.vat_payable_cents|money }}</strong>
+            {% else %}
+              小规模纳税人进项税不可抵扣；估算应纳增值税 =
+              <strong>¥ {{ project_profit.vat_payable_cents|money }}</strong>
+            {% endif %}
+          </div>
+
+          <div class="table-responsive">
+            <table class="table profit-calc-table align-middle">
+              <tbody>
+                <tr>
+                  <td class="calc-step">① 项目含税收入</td>
+                  <td class="calc-amount">¥ {{ project_profit.gross_revenue_cents|money }}</td>
+                  <td class="calc-note">项目已生效收入流水合计</td>
+                </tr>
+                <tr>
+                  <td class="calc-step">② 减：销项税额</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_profit.output_tax_cents|money }}</td>
+                  <td class="calc-note">按已关联发票税额，未开票部分按默认税率暂估</td>
+                </tr>
+                <tr class="calc-result">
+                  <td class="calc-step">③ 不含税收入</td>
+                  <td class="calc-amount">¥ {{ project_profit.revenue_ex_vat_cents|money }}</td>
+                  <td class="calc-note">① − ②</td>
+                </tr>
+                <tr>
+                  <td class="calc-step">④ 减：项目计税成本</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_profit.cost_ex_vat_cents|money }}</td>
+                  <td class="calc-note">可抵扣进项按未税金额，不可抵扣部分按含税金额</td>
+                </tr>
+                <tr class="calc-result">
+                  <td class="calc-step">⑤ 项目毛利</td>
+                  <td class="calc-amount">¥ {{ project_profit.gross_profit_cents|money }}</td>
+                  <td class="calc-note">③ − ④</td>
+                </tr>
+                <tr>
+                  <td class="calc-step">⑥ 减：估算附加税</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_profit.estimated_surtax_cents|money }}</td>
+                  <td class="calc-note">估算应纳增值税 ¥ {{ project_profit.vat_payable_cents|money }} × {{ (project_profit.surtax_rate * 100)|round(2) }}%</td>
+                </tr>
+                <tr class="calc-final">
+                  <td class="calc-step">⑦ 项目估算营业利润</td>
+                  <td class="calc-amount">¥ {{ project_profit.operating_profit_cents|money }}</td>
+                  <td class="calc-note">⑤ − ⑥</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="small text-muted mt-3">
+            说明：增值税通过①②完成价税分离并从含税收入中剥离，不会在⑤之后重复扣减；附加税按估算应纳增值税计算。
+            企业所得税和分红个税属于公司层面，在公司利润与分红页面继续核算。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">关闭</button>
+        </div>
       </div>
     </div>
   </div>
