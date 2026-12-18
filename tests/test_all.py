@@ -66,6 +66,7 @@ from ledger_app.services.subcontracts import project_link_summary
 from ledger_app.services.outsourcing import project_outsourcing_summary
 from ledger_app.services.company_finance import (
     company_profit_report,
+    equal_dividend_estimate,
     project_profit_row,
 )
 from ledger_app.services.invoices import split_tax_amount
@@ -4791,6 +4792,19 @@ class TestMultiCompanyFinanceSuite:
         )
         _db.session.refresh(tx)
         assert tx.status == "active" and tx.settled is True
+        _db.session.add_all(
+            [
+                ProjectMember(
+                    project_id=project.id,
+                    user_id=seed["users"]["wang"],
+                ),
+                ProjectMember(
+                    project_id=project.id,
+                    user_id=seed["users"]["hu"],
+                ),
+            ]
+        )
+        _db.session.commit()
 
         row = project_profit_row(project)
         assert row.gross_revenue_cents == 50_000_000
@@ -4805,6 +4819,34 @@ class TestMultiCompanyFinanceSuite:
         assert row.default_vat_rate == Decimal("0.13")
         assert row.surtax_rate == Decimal("0.12")
         assert row.taxpayer_type == "general"
+        project_members = (
+            _db.session.query(User)
+            .join(ProjectMember, ProjectMember.user_id == User.id)
+            .filter(ProjectMember.project_id == project.id)
+            .order_by(User.username.asc())
+            .all()
+        )
+        dividend_plan = equal_dividend_estimate(
+            project_members,
+            row.operating_profit_cents,
+            row.dividend_tax_rate,
+        )
+        assert [item.name for item in dividend_plan.rows] == ["hu", "wang"]
+        assert [item.gross_cents for item in dividend_plan.rows] == [
+            21_778_762,
+            21_778_761,
+        ]
+        assert [item.tax_cents for item in dividend_plan.rows] == [
+            4_355_752,
+            4_355_752,
+        ]
+        assert [item.net_cents for item in dividend_plan.rows] == [
+            17_423_010,
+            17_423_009,
+        ]
+        assert dividend_plan.total_gross_cents == 43_557_523
+        assert dividend_plan.total_tax_cents == 8_711_504
+        assert dividend_plan.total_net_cents == 34_846_019
 
         html = client.get(f"/projects/{project.id}").get_data(as_text=True)
         assert "已实现净利润" not in html
@@ -4816,6 +4858,14 @@ class TestMultiCompanyFinanceSuite:
         assert "57,522.12" in html
         assert "6,902.65" in html
         assert "价税分离" in html
+        assert "人员均分红测算（不含 admin）" in html
+        assert "217,787.62" in html
+        assert "217,787.61" in html
+        assert "43,557.52" in html
+        assert "174,230.10" in html
+        assert "174,230.09" in html
+        assert "87,115.04" in html
+        assert "348,460.19" in html
 
     def test_tax_period_snapshot_is_immutable_and_duplicate_safe(self, client):
         seed = get_seed()

@@ -17,6 +17,7 @@ from ..models import (
     DividendDeclaration,
     DividendPayout,
     Project,
+    Role,
     Transaction,
     TransactionType,
 )
@@ -47,6 +48,7 @@ class ProjectProfitRow:
     uninvoiced_expense_cents: int
     default_vat_rate: Decimal
     surtax_rate: Decimal
+    dividend_tax_rate: Decimal
     taxpayer_type: str
 
 
@@ -82,6 +84,24 @@ class CompanyProfitReport:
     remaining_distributable_cents: int
 
 
+@dataclass(frozen=True)
+class EqualDividendRow:
+    user_id: int | None
+    name: str
+    gross_cents: int
+    tax_cents: int
+    net_cents: int
+
+
+@dataclass(frozen=True)
+class EqualDividendSummary:
+    rows: tuple[EqualDividendRow, ...]
+    dividend_tax_rate: Decimal
+    total_gross_cents: int
+    total_tax_cents: int
+    total_net_cents: int
+
+
 def company_projects(company_id: int, company=None) -> list[Project]:
     company = company or db.session.get(Company, int(company_id))
     query = Project.query
@@ -114,6 +134,7 @@ def _project_profit_row(
     taxpayer_type: str,
     surtax_rate: Decimal,
     default_vat_rate: Decimal,
+    dividend_tax_rate: Decimal,
 ) -> ProjectProfitRow:
     gross_revenue = 0
     revenue_ex_vat = 0
@@ -206,6 +227,7 @@ def _project_profit_row(
         uninvoiced_expense_cents=max(gross_cost - allocated_input, 0),
         default_vat_rate=default_vat_rate,
         surtax_rate=surtax_rate,
+        dividend_tax_rate=dividend_tax_rate,
         taxpayer_type=taxpayer_type,
     )
 
@@ -251,6 +273,7 @@ def project_profit_row(
         taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
         surtax_rate=Decimal(profile.surtax_rate or 0),
         default_vat_rate=Decimal(profile.default_vat_rate or 0),
+        dividend_tax_rate=Decimal(profile.dividend_tax_rate or 0),
     )
 
 
@@ -305,6 +328,7 @@ def company_profit_report(
                 taxpayer_type=taxpayer_type,
                 surtax_rate=surtax_rate,
                 default_vat_rate=default_vat_rate,
+                dividend_tax_rate=dividend_tax_rate,
             )
         )
 
@@ -415,6 +439,57 @@ def company_profit_report(
         remaining_distributable_cents=max(
             int(distributable) - int(declared), 0
         ),
+    )
+
+
+def equal_dividend_estimate(
+    members,
+    profit_cents: int,
+    dividend_tax_rate,
+) -> EqualDividendSummary:
+    """按项目成员均分营业利润；排除 admin，并逐人计算分红个税。"""
+    eligible = sorted(
+        [
+            member
+            for member in members
+            if getattr(member, "role", None) != Role.ADMIN.value
+            and (getattr(member, "username", None) or "").lower() != "admin"
+        ],
+        key=lambda member: (getattr(member, "username", "") or "").lower(),
+    )
+    rate = Decimal(str(dividend_tax_rate or 0))
+    rate = max(Decimal("0"), min(rate, Decimal("1")))
+    total = max(int(profit_cents or 0), 0)
+    if not eligible:
+        return EqualDividendSummary(
+            rows=(),
+            dividend_tax_rate=rate,
+            total_gross_cents=0,
+            total_tax_cents=0,
+            total_net_cents=0,
+        )
+
+    base_cents, remainder = divmod(total, len(eligible))
+    rows: list[EqualDividendRow] = []
+    for index, member in enumerate(eligible):
+        # 除不尽时按排序依次补 1 分，确保每人合计与均分基数完全一致。
+        gross = base_cents + (1 if index < remainder else 0)
+        tax = _round_money(Decimal(gross) * rate)
+        rows.append(
+            EqualDividendRow(
+                user_id=int(getattr(member, "id", 0) or 0) or None,
+                name=getattr(member, "username", "") or "",
+                gross_cents=int(gross),
+                tax_cents=int(tax),
+                net_cents=int(gross - tax),
+            )
+        )
+    return EqualDividendSummary(
+        rows=tuple(rows),
+        dividend_tax_rate=rate,
+        total_gross_cents=sum(row.gross_cents for row in rows),
+        total_tax_cents=sum(row.tax_cents for row in rows),
+        total_net_cents=sum(row.net_cents for row in rows),
     )
 
 

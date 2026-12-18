@@ -872,6 +872,11 @@ def project_detail(project_id: int):
     )
     expected_total_cents = int(link_summary.total_receivable_cents)
     project_profit = project_profit_row(p)
+    equal_dividend = equal_dividend_estimate(
+        members,
+        project_profit.operating_profit_cents,
+        project_profit.dividend_tax_rate,
+    )
     finance = build_project_finance(
         p,
         expected_total_cents=expected_total_cents,
@@ -1126,6 +1131,7 @@ def project_detail(project_id: int):
         broker_paid_cents=int(broker_paid_cents),
         finance=finance,
         project_profit=project_profit,
+        equal_dividend=equal_dividend,
         balance_after_by_tx_id=balance_after_by_tx_id,
         profit_realized_cents=int(profit_realized_cents),
         profit_if_fully_collected_cents=int(profit_if_fully_collected_cents),

@@ -1639,6 +1639,66 @@
             </table>
           </div>
 
+          <hr class="my-4">
+
+          <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-2">
+            <div>
+              <div class="fw-semibold">人员均分红测算（不含 admin）</div>
+              <div class="small text-muted">
+                按当前项目估算营业利润 ¥ {{ project_profit.operating_profit_cents|money }}
+                平均分给 {{ equal_dividend.rows|length }} 位项目成员
+              </div>
+            </div>
+            <span class="badge text-bg-light border">分红个税率 {{ (equal_dividend.dividend_tax_rate * 100)|round(2) }}%</span>
+          </div>
+
+          {% if project_profit.operating_profit_cents <= 0 %}
+            <div class="alert alert-warning py-2 small">
+              当前项目估算营业利润不大于 0，均分红基数按 ¥0.00 测算。
+            </div>
+          {% endif %}
+
+          {% if equal_dividend.rows %}
+            <div class="table-responsive">
+              <table class="table data-table align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>人员</th>
+                    <th class="text-end">税前分红</th>
+                    <th class="text-end">分红个税</th>
+                    <th class="text-end">实际到手</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in equal_dividend.rows %}
+                    <tr>
+                      <td class="fw-semibold">{{ row.name }}</td>
+                      <td class="text-end">¥ {{ row.gross_cents|money }}</td>
+                      <td class="text-end text-danger">− ¥ {{ row.tax_cents|money }}</td>
+                      <td class="text-end fw-semibold text-success">¥ {{ row.net_cents|money }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+                <tfoot>
+                  <tr class="fw-semibold">
+                    <td>合计（{{ equal_dividend.rows|length }} 人）</td>
+                    <td class="text-end">¥ {{ equal_dividend.total_gross_cents|money }}</td>
+                    <td class="text-end text-danger">− ¥ {{ equal_dividend.total_tax_cents|money }}</td>
+                    <td class="text-end text-success">¥ {{ equal_dividend.total_net_cents|money }}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <div class="small text-muted mt-2">
+              均分金额按分取整，除不尽时按成员顺序补 1 分；个税按每位成员的分红金额逐人计算并四舍五入到分。
+              本测算基于项目估算营业利润，尚未扣除公司企业所得税和法定盈余公积，最终以公司可分配利润及实际分红决议为准。
+            </div>
+          {% else %}
+            <div class="alert alert-light border small mb-0">
+              当前项目没有可参与均分红的非 admin 成员。
+            </div>
+          {% endif %}
+
           <div class="small text-muted mt-3">
             说明：增值税通过①②完成价税分离并从含税收入中剥离，不会在⑤之后重复扣减；附加税按估算应纳增值税计算。
             企业所得税和分红个税属于公司层面，在公司利润与分红页面继续核算。
