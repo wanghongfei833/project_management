@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from ..extensions import db
 from ..models import (
+    CompanyTaxPayment,
     FundAccount,
     FundTransfer,
     Project,
@@ -126,6 +127,17 @@ def project_fund_balances(project_ids: list[int] | set[int] | tuple[int, ...]) -
         ):
             pool_cents -= amount
             public_cents += amount
+
+    tax_payments = CompanyTaxPayment.query.filter(
+        CompanyTaxPayment.project_id.in_(ids),
+        CompanyTaxPayment.is_void.is_(False),
+    ).all()
+    for payment in tax_payments:
+        amount = int(payment.amount_cents or 0)
+        if (payment.fund_account or FundAccount.PUBLIC.value) == FundAccount.POOL.value:
+            pool_cents -= amount
+        else:
+            public_cents -= amount
 
     return FundBalances(public_cents=public_cents, pool_cents=pool_cents)
 

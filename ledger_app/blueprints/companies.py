@@ -123,6 +123,28 @@ def company_settings_update(company_id: int):
     default_price_tax_mode = normalize_price_tax_mode(
         request.form.get("default_price_tax_mode") or "inclusive"
     )
+    raw_input_vat = request.form.get("input_vat_deductible")
+    input_vat_deductible = (
+        (raw_input_vat != "0") if raw_input_vat is not None else True
+    ) if taxpayer_type == "general" else False
+    exemption_period = (
+        (request.form.get("small_scale_exemption_period") or "none").strip()
+        if taxpayer_type == "small_scale"
+        else "none"
+    )
+    if exemption_period not in ("none", "month", "quarter"):
+        exemption_period = "none"
+    try:
+        exemption_threshold_cents = (
+            yuan_to_cents(
+                request.form.get("small_scale_exemption_threshold_yuan")
+                or 0
+            )
+            if taxpayer_type == "small_scale"
+            else 0
+        )
+    except Exception:
+        exemption_threshold_cents = 0
     company.name = name
     company.short_name = short_name
     company.tax_no = (request.form.get("tax_no") or "").strip() or None
@@ -168,6 +190,11 @@ def company_settings_update(company_id: int):
         db.session.add(profile)
     profile.taxpayer_type = taxpayer_type
     profile.default_price_tax_mode = default_price_tax_mode
+    profile.input_vat_deductible = input_vat_deductible
+    profile.small_scale_exemption_period = exemption_period
+    profile.small_scale_exemption_threshold_cents = max(
+        int(exemption_threshold_cents or 0), 0
+    )
     profile.default_vat_rate = rates["default_vat_rate"]
     profile.corporate_income_tax_rate = rates["corporate_income_tax_rate"]
     profile.surtax_rate = rates["surtax_rate"]
@@ -225,6 +252,12 @@ def company_finance_page():
     report = company_profit_report(
         company, start_date=start_date, end_date=end_date
     )
+    tax_position = company_tax_position(
+        company,
+        start_date=start_date,
+        end_date=end_date,
+        report=report,
+    )
     expense_form = CompanyExpenseForm()
     expenses = (
         CompanyExpense.query.filter(
@@ -248,6 +281,7 @@ def company_finance_page():
         "company_finance.html",
         company=company,
         report=report,
+        tax_position=tax_position,
         start_date=start_date,
         end_date=end_date,
         expense_form=expense_form,

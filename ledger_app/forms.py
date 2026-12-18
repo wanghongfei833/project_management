@@ -30,6 +30,11 @@ from .project_finance import (
 )
 from .services.fund_pool import FUND_ACCOUNT_LABELS, FUND_TRANSFER_METHODS
 from .sms import normalize_phone, is_valid_phone
+from .tax_rules import (
+    SMALL_SCALE_EXEMPTION_PERIODS,
+    TAX_PAYMENT_METHODS,
+    TAX_TYPE_CHOICES,
+)
 
 
 class CommaDecimalField(DecimalField):
@@ -392,6 +397,27 @@ class CompanyTaxProfileForm(FlaskForm):
         places=2,
         validators=[Optional(), NumberRange(min=0, max=100)],
     )
+    input_vat_deductible = SelectField(
+        "进项税抵扣",
+        choices=[
+            ("1", "允许抵扣进项税"),
+            ("0", "不可抵扣进项税"),
+        ],
+        default="1",
+        validators=[DataRequired()],
+    )
+    small_scale_exemption_period = SelectField(
+        "小规模免税周期",
+        choices=list(SMALL_SCALE_EXEMPTION_PERIODS.items()),
+        default="none",
+        validators=[DataRequired()],
+    )
+    small_scale_exemption_threshold_yuan = CommaDecimalField(
+        "小规模免税额度（元）",
+        places=2,
+        rounding=None,
+        validators=[Optional(), NumberRange(min=0)],
+    )
     corporate_income_tax_rate_percent = DecimalField(
         "企业所得税率（%）",
         places=2,
@@ -445,6 +471,68 @@ class CompanyExpenseForm(FlaskForm):
         "发生日期", default=date.today, validators=[DataRequired()]
     )
     settled = BooleanField("已支付", default=True)
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class CompanyTaxDeclarationForm(FlaskForm):
+    period_start = DateField(
+        "税款所属期开始", validators=[DataRequired()]
+    )
+    period_end = DateField(
+        "税款所属期结束", validators=[DataRequired()]
+    )
+    period_label = StringField(
+        "期间说明", validators=[Optional(), Length(max=128)]
+    )
+    tax_type = SelectField(
+        "税种",
+        choices=TAX_TYPE_CHOICES,
+        validators=[DataRequired()],
+    )
+    project_id = SelectField(
+        "归属项目（可选）",
+        coerce=int,
+        default=0,
+        choices=[],
+    )
+    declared_yuan = CommaDecimalField(
+        "申报金额（元，留空按系统估算）",
+        places=2,
+        rounding=None,
+        validators=[Optional(), NumberRange(min=0)],
+    )
+    declaration_date = DateField(
+        "申报日期", default=date.today, validators=[DataRequired()]
+    )
+    due_date = DateField("缴款期限", validators=[Optional()])
+    note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
+
+
+class CompanyTaxPaymentForm(FlaskForm):
+    payment_date = DateField(
+        "缴纳日期", default=date.today, validators=[DataRequired()]
+    )
+    amount_yuan = CommaDecimalField(
+        "本次缴纳金额（元）",
+        places=2,
+        rounding=None,
+        validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    fund_account = SelectField(
+        "付款账户",
+        choices=[
+            ("public", FUND_ACCOUNT_LABELS["public"]),
+            ("pool", FUND_ACCOUNT_LABELS["pool"]),
+        ],
+        default="public",
+        validators=[DataRequired()],
+    )
+    payment_method = SelectField(
+        "缴纳方式",
+        choices=[(item, item) for item in TAX_PAYMENT_METHODS],
+        default="银行转账",
+        validators=[DataRequired()],
+    )
     note = TextAreaField("备注", validators=[Optional(), Length(max=2000)])
 
 

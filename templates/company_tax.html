@@ -1,0 +1,321 @@
+{% extends "base.html" %}
+{% block title %}税费申报与缴纳 - {{ company.short_name }}{% endblock %}
+{% block content %}
+<style>
+  .tax-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; }
+  .tax-summary-card { padding: .82rem .92rem; border: 1px solid #e3e9f0; border-radius: 12px; background: #fff; box-shadow: 0 3px 12px rgba(23,32,51,.04); }
+  .tax-summary-card .label { color: #768291; font-size: .7rem; font-weight: 650; }
+  .tax-summary-card .value { margin-top: .22rem; color: #263647; font-size: 1.05rem; font-weight: 750; }
+  @media (max-width: 991.98px) { .tax-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+
+<div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+  <div>
+    <div class="small text-muted mb-1">
+      {{ company.name }} ·
+      {{ '一般纳税人' if report.tax_profile.taxpayer_type == 'general' else '小规模纳税人' }}
+    </div>
+    <h1 class="h4 mb-1"><i class="bi bi-receipt me-1"></i>税费申报与缴纳</h1>
+    <div class="text-muted small">
+      系统按发票、流水和公司税务档案实时估算税费；实际申报、缴纳金额以财务登记为准。
+    </div>
+  </div>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.company_finance_page', start=start_date.isoformat(), end=end_date.isoformat()) }}">返回公司利润</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">发票台账</a>
+  </div>
+</div>
+
+<form method="get" class="card shadow-sm mb-3">
+  <div class="card-body py-2 d-flex align-items-end gap-2 flex-wrap">
+    <div>
+      <label class="form-label small text-muted mb-1">税款期间开始</label>
+      <input type="date" name="start" class="form-control form-control-sm" value="{{ start_date }}">
+    </div>
+    <div>
+      <label class="form-label small text-muted mb-1">结束</label>
+      <input type="date" name="end" class="form-control form-control-sm" value="{{ end_date }}">
+    </div>
+    <button class="btn btn-sm btn-primary" type="submit">重新计算</button>
+    <span class="small text-muted ms-1">
+      默认增值税率 {{ (report.tax_profile.default_vat_rate * 100)|round(2) }}%
+      · 附加税率 {{ (report.tax_profile.surtax_rate * 100)|round(2) }}%
+    </span>
+  </div>
+</form>
+
+<div class="tax-summary-grid mb-3">
+  <div class="tax-summary-card">
+    <div class="label">销项税额</div>
+    <div class="value">¥ {{ report.output_tax_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">可抵扣进项税额</div>
+    <div class="value">¥ {{ report.deductible_input_tax_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">估算应纳增值税</div>
+    <div class="value text-primary">¥ {{ report.vat_payable_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">留抵税额</div>
+    <div class="value">¥ {{ report.input_tax_carryforward_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">附加税估算</div>
+    <div class="value">¥ {{ report.surtax_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">企业所得税估算</div>
+    <div class="value">¥ {{ report.corporate_income_tax_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">税费预留（待缴）</div>
+    <div class="value text-warning-emphasis">¥ {{ tax_position.total_reserve_cents|money }}</div>
+  </div>
+  <div class="tax-summary-card">
+    <div class="label">已登记缴纳</div>
+    <div class="value text-success">¥ {{ tax_position.total_paid_cents|money }}</div>
+  </div>
+</div>
+
+{% if tax_position.vat_exemption_applied %}
+  <div class="alert alert-success py-2 small">
+    当前期间已应用小规模免税规则：应税销售额未超过配置的免税额度，估算应纳增值税为 ¥0.00。
+  </div>
+{% endif %}
+{% if report.input_tax_carryforward_cents > 0 %}
+  <div class="alert alert-info py-2 small">
+    当前可抵扣进项税大于销项税，形成留抵税额 <strong>¥ {{ report.input_tax_carryforward_cents|money }}</strong>。
+  </div>
+{% endif %}
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">新增税费申报</div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('main.company_tax_declaration_new') }}" class="row g-2 align-items-end">
+      {{ declaration_form.hidden_tag() }}
+      <div class="col-md-2">
+        <label class="form-label small">所属期开始</label>
+        {{ declaration_form.period_start(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">所属期结束</label>
+        {{ declaration_form.period_end(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">税种</label>
+        {{ declaration_form.tax_type(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">归属项目（可选）</label>
+        {{ declaration_form.project_id(class="form-select form-select-sm") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">实际申报金额（元）</label>
+        {{ declaration_form.declared_yuan(class="form-control form-control-sm", placeholder="留空则使用系统估算") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">申报日期</label>
+        {{ declaration_form.declaration_date(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">缴款期限</label>
+        {{ declaration_form.due_date(class="form-control form-control-sm") }}
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small">期间说明（可选）</label>
+        {{ declaration_form.period_label(class="form-control form-control-sm", placeholder="例如：2026年第四季度") }}
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">备注</label>
+        {{ declaration_form.note(class="form-control form-control-sm", rows="1") }}
+      </div>
+      <div class="col-md-1">
+        <button class="btn btn-sm btn-primary w-100" type="submit">申报</button>
+      </div>
+    </form>
+    <div class="form-text mt-2">
+      当前系统估算：增值税 ¥{{ estimates.vat|money }}，
+      附加税 ¥{{ estimates.surtax|money }}，
+      企业所得税 ¥{{ estimates.cit|money }}，
+      分红个税 ¥{{ estimates.dividend|money }}。
+      归属项目后，实际缴纳会同步扣减该项目的公户或资金池余额。
+    </div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">税费申报记录</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>所属期间</th>
+          <th>税种</th>
+          <th>归属项目</th>
+          <th class="text-end">系统估算</th>
+          <th class="text-end">申报金额</th>
+          <th class="text-end">已缴纳</th>
+          <th class="text-end">剩余待缴</th>
+          <th>状态</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for declaration in declarations %}
+          <tr>
+            <td>
+              <div class="fw-semibold">{{ declaration.period_label }}</div>
+              <div class="small text-muted">{{ declaration.period_start }} 至 {{ declaration.period_end }}</div>
+            </td>
+            <td>{{ tax_type_labels.get(declaration.tax_type, declaration.tax_type) }}</td>
+            <td>{{ declaration.project.name if declaration.project else '公司级' }}</td>
+            <td class="text-end">¥ {{ declaration.estimated_cents|money }}</td>
+            <td class="text-end fw-semibold">¥ {{ declaration.declared_cents|money }}</td>
+            <td class="text-end text-success">¥ {{ declaration.paid_total_cents|money }}</td>
+            <td class="text-end {% if declaration.remaining_cents > 0 %}text-danger fw-semibold{% endif %}">
+              ¥ {{ declaration.remaining_cents|money }}
+            </td>
+            <td>
+              <span class="badge {% if declaration.status == 'paid' %}text-bg-success{% elif declaration.status == 'partially_paid' %}text-bg-primary{% elif declaration.status == 'cancelled' %}text-bg-secondary{% else %}text-bg-warning{% endif %}">
+                {{ tax_status_labels.get(declaration.status, declaration.status) }}
+              </span>
+            </td>
+            <td class="text-end text-nowrap">
+              {% if declaration.status not in ('paid', 'cancelled') and declaration.remaining_cents > 0 %}
+                <button class="btn btn-sm btn-success py-0" type="button" data-bs-toggle="modal" data-bs-target="#taxPayModal{{ declaration.id }}">登记缴纳</button>
+              {% endif %}
+              {% if declaration.status != 'cancelled' and declaration.paid_total_cents == 0 %}
+                <form method="post" action="{{ url_for('main.company_tax_declaration_cancel', declaration_id=declaration.id) }}" class="d-inline" onsubmit="return confirm('确认取消该税费申报？');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-secondary py-0" type="submit">取消</button>
+                </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="9" class="text-center text-muted py-4">当前期间暂无税费申报记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% for declaration in declarations %}
+  {% if declaration.status not in ('paid', 'cancelled') and declaration.remaining_cents > 0 %}
+    <div class="modal fade" id="taxPayModal{{ declaration.id }}" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <form method="post" enctype="multipart/form-data" action="{{ url_for('main.company_tax_declaration_pay', declaration_id=declaration.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="modal-header">
+              <div>
+                <h5 class="modal-title">登记税费缴纳</h5>
+                <div class="small text-muted mt-1">
+                  {{ tax_type_labels.get(declaration.tax_type, declaration.tax_type) }}
+                  · {{ declaration.project.name if declaration.project else '公司级' }}
+                </div>
+              </div>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="alert alert-light border py-2 small">
+                申报金额 ¥ {{ declaration.declared_cents|money }}，已缴 ¥ {{ declaration.paid_total_cents|money }}，
+                剩余待缴 <strong>¥ {{ declaration.remaining_cents|money }}</strong>。
+              </div>
+              <div class="row g-2">
+                <div class="col-md-6">
+                  <label class="form-label small">缴纳日期</label>
+                  <input type="date" name="payment_date" class="form-control form-control-sm" value="{{ today }}" required>
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label small">本次缴纳金额（元）</label>
+                  <input type="text" name="amount_yuan" class="form-control form-control-sm" value="{{ cents_to_yuan(declaration.remaining_cents) }}" required>
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label small">付款账户</label>
+                  <select name="fund_account" class="form-select form-select-sm">
+                    <option value="public">{{ fund_account_labels.get('public', '对公账户') }}</option>
+                    <option value="pool" {% if not declaration.project %}disabled{% endif %}>{{ fund_account_labels.get('pool', '项目资金池') }}{% if not declaration.project %}（未归属项目不可用）{% endif %}</option>
+                  </select>
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label small">缴纳方式</label>
+                  <select name="payment_method" class="form-select form-select-sm">
+                    {% for method in tax_payment_methods %}
+                      <option value="{{ method }}">{{ method }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-12">
+                  <label class="form-label small">完税凭证 / 回单</label>
+                  <input type="file" name="voucher" class="form-control form-control-sm">
+                </div>
+                <div class="col-12">
+                  <label class="form-label small">备注</label>
+                  <textarea name="note" class="form-control form-control-sm" rows="2"></textarea>
+                </div>
+              </div>
+              {% if declaration.project %}
+                <div class="small text-muted mt-2">
+                  登记后会从“{{ declaration.project.name }}”的所选资金账户扣除，不重复减少项目营业利润。
+                </div>
+              {% else %}
+                <div class="small text-muted mt-2">公司级税费不从项目资金账户扣除。</div>
+              {% endif %}
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-dismiss="modal">取消</button>
+              <button class="btn btn-sm btn-success" type="submit">确认已缴纳</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+{% endfor %}
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold">实际缴纳记录</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>缴纳日期</th>
+          <th>税种 / 所属期</th>
+          <th>归属项目</th>
+          <th class="text-end">金额</th>
+          <th>账户 / 方式</th>
+          <th>凭证</th>
+          <th>备注</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for payment in payments %}
+          <tr>
+            <td>{{ payment.payment_date }}</td>
+            <td>
+              <div class="fw-semibold">{{ tax_type_labels.get(payment.declaration.tax_type, payment.declaration.tax_type) }}</div>
+              <div class="small text-muted">{{ payment.declaration.period_label }}</div>
+            </td>
+            <td>{{ payment.project.name if payment.project else '公司级' }}</td>
+            <td class="text-end fw-semibold">¥ {{ payment.amount_cents|money }}</td>
+            <td>{{ fund_account_labels.get(payment.fund_account, payment.fund_account) }} · {{ payment.payment_method }}</td>
+            <td>
+              {% if payment.voucher_path %}
+                <a href="{{ url_for('main.company_tax_payment_voucher', payment_id=payment.id) }}" target="_blank">{{ payment.voucher_filename or '查看凭证' }}</a>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="small text-muted">{{ payment.note or '—' }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="7" class="text-center text-muted py-4">当前期间暂无实际税费缴纳记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

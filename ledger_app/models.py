@@ -93,6 +93,24 @@ class CompanyTaxProfile(db.Model):
         default="inclusive",
         server_default="inclusive",
     )
+    input_vat_deductible = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=True,
+        server_default="1",
+    )
+    small_scale_exemption_period = db.Column(
+        db.String(16),
+        nullable=False,
+        default="none",
+        server_default="none",
+    )
+    small_scale_exemption_threshold_cents = db.Column(
+        db.BigInteger,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
     corporate_income_tax_rate = db.Column(
         db.Numeric(8, 4), nullable=False, default=0.25
     )
@@ -1478,6 +1496,126 @@ class CompanyTaxSnapshot(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     company = db.relationship("Company", foreign_keys=[company_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class CompanyTaxDeclaration(db.Model):
+    """公司税费申报记录。实际缴纳通过 CompanyTaxPayment 单独登记。"""
+
+    __tablename__ = "company_tax_declarations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    period_start = db.Column(db.Date, nullable=False, index=True)
+    period_end = db.Column(db.Date, nullable=False, index=True)
+    period_label = db.Column(db.String(128), nullable=False)
+    tax_type = db.Column(
+        db.String(24), nullable=False, default="vat", index=True
+    )
+    estimated_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    declared_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    status = db.Column(
+        db.String(20), nullable=False, default="declared", index=True
+    )
+    declaration_date = db.Column(db.Date, nullable=True)
+    due_date = db.Column(db.Date, nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )
+
+    company = db.relationship("Company", foreign_keys=[company_id])
+    project = db.relationship("Project", foreign_keys=[project_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+    payments = db.relationship(
+        "CompanyTaxPayment",
+        back_populates="declaration",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def paid_total_cents(self) -> int:
+        return sum(
+            int(payment.amount_cents or 0)
+            for payment in self.payments
+            if not payment.is_void
+        )
+
+    @property
+    def remaining_cents(self) -> int:
+        return max(int(self.declared_cents or 0) - self.paid_total_cents, 0)
+
+
+class CompanyTaxPayment(db.Model):
+    """实际税费缴纳记录，可归属项目并扣减对应资金账户。"""
+
+    __tablename__ = "company_tax_payments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    declaration_id = db.Column(
+        db.Integer,
+        db.ForeignKey("company_tax_declarations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    amount_cents = db.Column(db.BigInteger, nullable=False)
+    payment_date = db.Column(
+        db.Date, nullable=False, default=date.today, index=True
+    )
+    fund_account = db.Column(
+        db.String(16),
+        nullable=False,
+        default=FundAccount.PUBLIC.value,
+        server_default=FundAccount.PUBLIC.value,
+    )
+    payment_method = db.Column(
+        db.String(32), nullable=False, default="银行转账"
+    )
+    voucher_filename = db.Column(db.String(256), nullable=True)
+    voucher_path = db.Column(db.String(512), nullable=True)
+    voucher_sha256 = db.Column(db.String(64), nullable=True)
+    is_void = db.Column(db.Boolean, nullable=False, default=False)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    declaration = db.relationship(
+        "CompanyTaxDeclaration", back_populates="payments"
+    )
+    company = db.relationship("Company", foreign_keys=[company_id])
+    project = db.relationship("Project", foreign_keys=[project_id])
     created_by = db.relationship("User", foreign_keys=[created_by_user_id])
 
 

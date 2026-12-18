@@ -442,6 +442,7 @@
             {% if can_company_finance %}
               <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.invoices_list','main.invoices_new','main.invoice_detail','main.invoice_edit'] %}active{% endif %}" href="{{ url_for('main.invoices_list') }}">发票</a></li>
               <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_finance_page' %}active{% endif %}" href="{{ url_for('main.company_finance_page') }}">利润</a></li>
+              <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.company_tax_page','main.company_tax_declaration_new','main.company_tax_declaration_pay'] %}active{% endif %}" href="{{ url_for('main.company_tax_page') }}">税费</a></li>
               <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_dividends_page' %}active{% endif %}" href="{{ url_for('main.company_dividends_page') }}">分红</a></li>
             {% endif %}
             {% if is_admin %}

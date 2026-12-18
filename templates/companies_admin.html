@@ -76,6 +76,25 @@
                 <option value="exclusive" {% if profile.default_price_tax_mode == 'exclusive' %}selected{% endif %}>不含税金额（税额另加）</option>
               </select>
             </div>
+            <div class="col-md-3">
+              <label class="form-label small">进项税抵扣</label>
+              <select name="input_vat_deductible" class="form-select form-select-sm">
+                <option value="1" {% if profile.input_vat_deductible and company.taxpayer_type == 'general' %}selected{% endif %}>允许抵扣进项税</option>
+                <option value="0" {% if not profile.input_vat_deductible or company.taxpayer_type != 'general' %}selected{% endif %}>不可抵扣进项税</option>
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small">小规模免税周期</label>
+              <select name="small_scale_exemption_period" class="form-select form-select-sm">
+                <option value="none" {% if profile.small_scale_exemption_period == 'none' %}selected{% endif %}>不启用免税额度</option>
+                <option value="month" {% if profile.small_scale_exemption_period == 'month' %}selected{% endif %}>按月免税额度</option>
+                <option value="quarter" {% if profile.small_scale_exemption_period == 'quarter' %}selected{% endif %}>按季免税额度</option>
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small">小规模免税销售额度（元）</label>
+              <input class="form-control form-control-sm" name="small_scale_exemption_threshold_yuan" type="number" min="0" step="0.01" value="{{ '%.2f'|format((profile.small_scale_exemption_threshold_cents or 0) / 100) }}">
+            </div>
             <div class="col-md-2">
               <label class="form-label small">默认增值税率 %</label>
               <input class="form-control form-control-sm" name="default_vat_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.default_vat_rate) }}">

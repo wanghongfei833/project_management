@@ -36,6 +36,8 @@ from ledger_app.models import (
     Company,
     CompanyExpense,
     CompanyShareholder,
+    CompanyTaxDeclaration,
+    CompanyTaxPayment,
     CompanyTaxSnapshot,
     CompanyTaxProfile,
     CompanyUserRole,
@@ -68,6 +70,10 @@ from ledger_app.services.company_finance import (
     company_profit_report,
     equal_dividend_estimate,
     project_profit_row,
+)
+from ledger_app.services.taxes import (
+    company_tax_position,
+    project_tax_position,
 )
 from ledger_app.services.invoices import split_tax_amount
 from ledger_app.log_rules import (
@@ -4277,7 +4283,18 @@ class TestMultiCompanyFinanceSuite:
     """多公司隔离、发票台账、利润核算、分红到手和集团合并。"""
 
     @staticmethod
-    def _company(name, short_name, taxpayer_type="general", vat_rate="0.13"):
+    def _company(
+        name,
+        short_name,
+        taxpayer_type="general",
+        vat_rate="0.13",
+        *,
+        input_vat_deductible=None,
+        exemption_period="none",
+        exemption_threshold_cents=0,
+    ):
+        if input_vat_deductible is None:
+            input_vat_deductible = taxpayer_type == "general"
         company = Company(
             name=name,
             short_name=short_name,
@@ -4293,6 +4310,11 @@ class TestMultiCompanyFinanceSuite:
                 company_id=company.id,
                 taxpayer_type=taxpayer_type,
                 default_vat_rate=Decimal(vat_rate),
+                input_vat_deductible=bool(input_vat_deductible),
+                small_scale_exemption_period=exemption_period,
+                small_scale_exemption_threshold_cents=int(
+                    exemption_threshold_cents
+                ),
                 corporate_income_tax_rate=Decimal("0.25"),
                 surtax_rate=Decimal("0.12"),
                 dividend_tax_rate=Decimal("0.20"),
@@ -4976,6 +4998,468 @@ class TestMultiCompanyFinanceSuite:
         ).get_data(as_text=True)
         assert "期间结账快照（1）" in html
         assert "2026 测试期间结账" in html
+
+    def test_small_scale_exemption_and_general_input_credit_toggle(self, client):
+        seed = get_seed()
+        # 小规模：季度免税额度内不缴税；超过额度按征收率计算且不抵扣进项。
+        small_over = self._company(
+            "小规模超额度公司",
+            "小规模超额",
+            taxpayer_type="small_scale",
+            vat_rate="0.01",
+            exemption_period="quarter",
+            exemption_threshold_cents=30_000_000,
+        )
+        small_exempt = self._company(
+            "小规模免税公司",
+            "小规模免税",
+            taxpayer_type="small_scale",
+            vat_rate="0.01",
+            exemption_period="quarter",
+            exemption_threshold_cents=60_000_000,
+        )
+        project_over = self._project(
+            small_over.id, "小规模超额项目", seed["users"]["admin"]
+        )
+        project_exempt = self._project(
+            small_exempt.id, "小规模免税项目", seed["users"]["admin"]
+        )
+        _db.session.add_all(
+            [
+                Transaction(
+                    project_id=project_over.id,
+                    company_id=small_over.id,
+                    type=TransactionType.INCOME.value,
+                    amount_cents=50_000_000,
+                    occur_date=date(2026, 12, 18),
+                    settled=True,
+                    status="active",
+                    is_void=False,
+                    fund_account=FundAccount.PUBLIC.value,
+                    counterparty="业主[甲方]",
+                    created_by_user_id=seed["users"]["admin"],
+                ),
+                Transaction(
+                    project_id=project_exempt.id,
+                    company_id=small_exempt.id,
+                    type=TransactionType.INCOME.value,
+                    amount_cents=50_000_000,
+                    occur_date=date(2026, 12, 18),
+                    settled=True,
+                    status="active",
+                    is_void=False,
+                    fund_account=FundAccount.PUBLIC.value,
+                    counterparty="业主[甲方]",
+                    created_by_user_id=seed["users"]["admin"],
+                ),
+            ]
+        )
+        _db.session.commit()
+        q_start = date(2026, 10, 1)
+        q_end = date(2026, 12, 31)
+        over_report = company_profit_report(
+            small_over, start_date=q_start, end_date=q_end
+        )
+        assert over_report.vat_exemption_applied is False
+        assert over_report.revenue_ex_vat_cents == 49_504_950
+        assert over_report.vat_payable_cents == 495_050
+        assert over_report.surtax_cents == 59_406
+        assert over_report.deductible_input_tax_cents == 0
+
+        exempt_report = company_profit_report(
+            small_exempt, start_date=q_start, end_date=q_end
+        )
+        assert exempt_report.vat_exemption_applied is True
+        assert exempt_report.vat_payable_cents == 0
+        assert exempt_report.surtax_cents == 0
+        assert exempt_report.project_rows[0].vat_payable_cents == 0
+        assert (
+            exempt_report.project_rows[0].operating_profit_cents
+            == 49_504_950
+        )
+
+        # 一般纳税人可配置是否允许进项抵扣。
+        general = self._company(
+            "进项开关公司",
+            "进项开关",
+            taxpayer_type="general",
+            vat_rate="0.06",
+            input_vat_deductible=False,
+        )
+        project = self._project(
+            general.id, "进项开关项目", seed["users"]["admin"]
+        )
+        income_tx = Transaction(
+            project_id=project.id,
+            company_id=general.id,
+            type=TransactionType.INCOME.value,
+            amount_cents=106_000,
+            occur_date=date(2026, 12, 18),
+            settled=True,
+            status="active",
+            is_void=False,
+            fund_account=FundAccount.PUBLIC.value,
+            created_by_user_id=seed["users"]["admin"],
+        )
+        expense_tx = Transaction(
+            project_id=project.id,
+            company_id=general.id,
+            type=TransactionType.EXPENSE.value,
+            amount_cents=53_000,
+            paid_amount_cents=53_000,
+            occur_date=date(2026, 12, 18),
+            settled=True,
+            status="active",
+            is_void=False,
+            fund_account=FundAccount.PUBLIC.value,
+            created_by_user_id=seed["users"]["admin"],
+        )
+        _db.session.add_all([income_tx, expense_tx])
+        _db.session.flush()
+        out_invoice = Invoice(
+            company_id=general.id,
+            project_id=project.id,
+            direction="output",
+            invoice_type="digital_general",
+            invoice_number="INPUT-SWITCH-OUT",
+            issue_date=date(2026, 12, 18),
+            amount_excl_tax_cents=100_000,
+            tax_rate=Decimal("0.06"),
+            tax_amount_cents=6_000,
+            total_cents=106_000,
+            is_deductible=False,
+            status="verified",
+            is_red=False,
+            created_by_user_id=seed["users"]["admin"],
+        )
+        in_invoice = Invoice(
+            company_id=general.id,
+            project_id=project.id,
+            direction="input",
+            invoice_type="vat_special",
+            invoice_number="INPUT-SWITCH-IN",
+            issue_date=date(2026, 12, 18),
+            amount_excl_tax_cents=50_000,
+            tax_rate=Decimal("0.06"),
+            tax_amount_cents=3_000,
+            total_cents=53_000,
+            is_deductible=True,
+            status="verified",
+            is_red=False,
+            created_by_user_id=seed["users"]["admin"],
+        )
+        _db.session.add_all([out_invoice, in_invoice])
+        _db.session.flush()
+        _db.session.add_all(
+            [
+                InvoiceAllocation(
+                    invoice_id=out_invoice.id,
+                    project_id=project.id,
+                    transaction_id=income_tx.id,
+                    amount_excl_tax_cents=100_000,
+                    tax_amount_cents=6_000,
+                    total_cents=106_000,
+                ),
+                InvoiceAllocation(
+                    invoice_id=in_invoice.id,
+                    project_id=project.id,
+                    transaction_id=expense_tx.id,
+                    amount_excl_tax_cents=50_000,
+                    tax_amount_cents=3_000,
+                    total_cents=53_000,
+                ),
+            ]
+        )
+        _db.session.commit()
+        no_credit = company_profit_report(
+            general, start_date=q_start, end_date=q_end
+        )
+        assert no_credit.deductible_input_tax_cents == 0
+        assert no_credit.cost_ex_vat_cents == 53_000
+        assert no_credit.vat_payable_cents == 6_000
+        assert no_credit.surtax_cents == 720
+
+        profile = CompanyTaxProfile.query.filter_by(
+            company_id=general.id
+        ).one()
+        profile.input_vat_deductible = True
+        _db.session.commit()
+        with_credit = company_profit_report(
+            general, start_date=q_start, end_date=q_end
+        )
+        assert with_credit.deductible_input_tax_cents == 3_000
+        assert with_credit.cost_ex_vat_cents == 50_000
+        assert with_credit.vat_payable_cents == 3_000
+        assert with_credit.surtax_cents == 360
+
+    def test_tax_profile_settings_save_small_scale_policy(self, client):
+        seed = get_seed()
+        company = self._company(
+            "政策配置测试公司",
+            "政策配置",
+            taxpayer_type="small_scale",
+            vat_rate="0.01",
+        )
+        login(client, "admin", "admin123!")
+        response = client.post(
+            f"/admin/companies/{company.id}/settings",
+            data={
+                "name": company.name,
+                "short_name": company.short_name,
+                "taxpayer_type": "small_scale",
+                "default_vat_rate_percent": "1",
+                "corporate_income_tax_rate_percent": "25",
+                "surtax_rate_percent": "12",
+                "dividend_tax_rate_percent": "20",
+                "statutory_reserve_rate_percent": "10",
+                "default_price_tax_mode": "inclusive",
+                "input_vat_deductible": "0",
+                "small_scale_exemption_period": "quarter",
+                "small_scale_exemption_threshold_yuan": "300000.00",
+                "effective_from": "2026-01-01",
+                "note": "测试季度免税",
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        profile = CompanyTaxProfile.query.filter_by(
+            company_id=company.id, effective_from=date(2026, 1, 1)
+        ).one()
+        assert profile.input_vat_deductible is False
+        assert profile.small_scale_exemption_period == "quarter"
+        assert profile.small_scale_exemption_threshold_cents == 30_000_000
+
+    def test_tax_declaration_payment_updates_reserve_and_funds(self, client):
+        seed = get_seed()
+        company = self._company(
+            "税费申报缴纳公司",
+            "税费申报",
+            taxpayer_type="general",
+            vat_rate="0.13",
+        )
+        project = self._project(
+            company.id, "税费申报缴纳项目", seed["users"]["admin"]
+        )
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "500000.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "税费测算收入",
+                "invoice_status": "pending",
+            },
+            follow_redirects=True,
+        )
+        income_tx = Transaction.query.filter_by(
+            project_id=project.id, type="income"
+        ).one()
+        client.post(
+            f"/transactions/{income_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(income_tx)
+        assert income_tx.status == "active" and income_tx.settled is True
+
+        today = date.today()
+        quarter_start_month = ((today.month - 1) // 3) * 3 + 1
+        q_start = date(today.year, quarter_start_month, 1)
+        if quarter_start_month == 10:
+            q_end = date(today.year, 12, 31)
+        else:
+            q_end = date(
+                today.year, quarter_start_month + 3, 1
+            ) - timedelta(days=1)
+        period_label = f"{today.year} 测试季度"
+        report = company_profit_report(
+            company, start_date=q_start, end_date=q_end
+        )
+        assert report.vat_payable_cents == 5_752_212
+        assert report.surtax_cents == 690_265
+
+        page = client.get(
+            "/company/tax",
+            query_string={
+                "start": q_start.isoformat(),
+                "end": q_end.isoformat(),
+            },
+        )
+        assert page.status_code == 200
+        page_html = page.get_data(as_text=True)
+        assert "税费申报与缴纳" in page_html
+        assert "57,522.12" in page_html
+        assert "6,902.65" in page_html
+
+        before_balances = project_fund_balances([project.id])
+        assert before_balances.public_cents == 50_000_000
+        before_profit = project_profit_row(project)
+        before_tax = project_tax_position(
+            project, project_profit=before_profit
+        )
+        assert before_tax.total_reserve_cents == 6_442_477
+        project_html = client.get(f"/projects/{project.id}").get_data(
+            as_text=True
+        )
+        assert "项目税费预留（待缴）" in project_html
+        assert "64,424.77" in project_html
+        assert "435,575.23" in project_html
+
+        declare = client.post(
+            "/company/tax/declarations/new",
+            data={
+                "period_start": q_start.isoformat(),
+                "period_end": q_end.isoformat(),
+                "period_label": period_label,
+                "tax_type": "vat",
+                "project_id": project.id,
+                "declared_yuan": "",
+                "declaration_date": today.isoformat(),
+                "due_date": "",
+                "note": "增值税申报",
+            },
+            follow_redirects=True,
+        )
+        assert declare.status_code == 200
+        vat_declaration = CompanyTaxDeclaration.query.filter_by(
+            company_id=company.id, tax_type="vat"
+        ).one()
+        assert vat_declaration.estimated_cents == 5_752_212
+        assert vat_declaration.declared_cents == 5_752_212
+        assert vat_declaration.status == "declared"
+
+        pay_vat = client.post(
+            f"/company/tax/declarations/{vat_declaration.id}/pay",
+            data={
+                "payment_date": today.isoformat(),
+                "amount_yuan": "57522.12",
+                "fund_account": FundAccount.PUBLIC.value,
+                "payment_method": "银行转账",
+                "note": "缴纳增值税",
+                "voucher": (
+                    io.BytesIO(b"%PDF-1.4 tax voucher"),
+                    "vat-voucher.pdf",
+                ),
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert pay_vat.status_code == 200
+        _db.session.refresh(vat_declaration)
+        assert vat_declaration.status == "paid"
+        assert vat_declaration.paid_total_cents == 5_752_212
+        vat_payment = CompanyTaxPayment.query.filter_by(
+            declaration_id=vat_declaration.id
+        ).one()
+        assert vat_payment.voucher_path
+        assert vat_payment.fund_account == FundAccount.PUBLIC.value
+
+        after_vat_balance = project_fund_balances([project.id])
+        assert after_vat_balance.public_cents == 44_247_788
+        after_vat_profit = project_profit_row(project)
+        assert (
+            after_vat_profit.operating_profit_cents
+            == before_profit.operating_profit_cents
+            == 43_557_523
+        )
+        after_vat_tax = project_tax_position(
+            project, project_profit=after_vat_profit
+        )
+        assert after_vat_tax.vat_reserve_cents == 0
+        assert after_vat_tax.surtax_reserve_cents == 690_265
+        assert after_vat_tax.total_reserve_cents == 690_265
+
+        client.post(
+            "/company/tax/declarations/new",
+            data={
+                "period_start": q_start.isoformat(),
+                "period_end": q_end.isoformat(),
+                "period_label": period_label,
+                "tax_type": "surtax",
+                "project_id": project.id,
+                "declared_yuan": "",
+                "declaration_date": today.isoformat(),
+                "due_date": "",
+                "note": "附加税申报",
+            },
+            follow_redirects=True,
+        )
+        surtax_declaration = CompanyTaxDeclaration.query.filter_by(
+            company_id=company.id, tax_type="surtax"
+        ).one()
+        assert surtax_declaration.declared_cents == 690_265
+
+        client.post(
+            f"/company/tax/declarations/{surtax_declaration.id}/pay",
+            data={
+                "payment_date": today.isoformat(),
+                "amount_yuan": "3000.00",
+                "fund_account": FundAccount.PUBLIC.value,
+                "payment_method": "银行转账",
+                "note": "附加税部分缴纳",
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(surtax_declaration)
+        assert surtax_declaration.status == "partially_paid"
+        assert surtax_declaration.paid_total_cents == 300_000
+        assert surtax_declaration.remaining_cents == 390_265
+
+        client.post(
+            f"/company/tax/declarations/{surtax_declaration.id}/pay",
+            data={
+                "payment_date": today.isoformat(),
+                "amount_yuan": "3902.65",
+                "fund_account": FundAccount.PUBLIC.value,
+                "payment_method": "银行转账",
+                "note": "附加税缴清",
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(surtax_declaration)
+        assert surtax_declaration.status == "paid"
+        assert surtax_declaration.paid_total_cents == 690_265
+        final_balance = project_fund_balances([project.id])
+        assert final_balance.public_cents == 43_557_523
+        final_profit = project_profit_row(project)
+        assert final_profit.operating_profit_cents == 43_557_523
+        final_tax = project_tax_position(
+            project, project_profit=final_profit
+        )
+        assert final_tax.total_reserve_cents == 0
+        assert final_tax.total_paid_cents == 6_442_477
+        assert (
+            final_balance.total_cents - final_tax.total_reserve_cents
+            == 43_557_523
+        )
+
+        tax_page = client.get(
+            "/company/tax",
+            query_string={
+                "start": q_start.isoformat(),
+                "end": q_end.isoformat(),
+            },
+        ).get_data(as_text=True)
+        assert "vat-voucher.pdf" in tax_page
+        assert "已缴清" in tax_page
+        company_position = company_tax_position(
+            company, q_start, q_end
+        )
+        assert company_position.paid_vat_cents == 5_752_212
+        assert company_position.paid_surtax_cents == 690_265
+        assert company_position.vat_reserve_cents == 0
+        assert company_position.surtax_reserve_cents == 0
 
     def test_profit_dividend_take_home_and_intercompany_consolidation(self, client):
         seed = get_seed()

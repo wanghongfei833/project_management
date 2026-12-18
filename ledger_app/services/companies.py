@@ -55,6 +55,9 @@ def get_or_create_default_company() -> Company:
             company_id=int(company.id),
             taxpayer_type="small_scale",
             default_vat_rate=0.01,
+            input_vat_deductible=False,
+            small_scale_exemption_period="none",
+            small_scale_exemption_threshold_cents=0,
             corporate_income_tax_rate=0.25,
             surtax_rate=0.12,
             dividend_tax_rate=0.20,
@@ -284,6 +287,11 @@ def tax_profile_for_company(
             company.taxpayer_type if company is not None else "small_scale"
         ),
         default_vat_rate=0.13 if company and company.taxpayer_type == "general" else 0.01,
+        input_vat_deductible=bool(
+            company and company.taxpayer_type == "general"
+        ),
+        small_scale_exemption_period="none",
+        small_scale_exemption_threshold_cents=0,
         corporate_income_tax_rate=0.25,
         surtax_rate=0.12,
         dividend_tax_rate=0.20,

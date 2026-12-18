@@ -2075,6 +2075,131 @@ def _migration_0014_tax_accounting_controls() -> None:
     db.session.commit()
 
 
+def _migration_0015_tax_declarations_and_rules() -> None:
+    """统一税费规则、税费申报与实际缴纳台账。"""
+    profile_columns = (
+        (
+            "input_vat_deductible",
+            "BOOLEAN NOT NULL DEFAULT 1",
+        ),
+        (
+            "small_scale_exemption_period",
+            "VARCHAR(16) NOT NULL DEFAULT 'none'",
+        ),
+        (
+            "small_scale_exemption_threshold_cents",
+            "BIGINT NOT NULL DEFAULT 0",
+        ),
+    )
+    for column, definition in profile_columns:
+        if _table_exists("company_tax_profiles") and not _column_exists(
+            "company_tax_profiles", column
+        ):
+            db.session.execute(
+                text(
+                    f"ALTER TABLE company_tax_profiles ADD COLUMN "
+                    f"{column} {definition}"
+                )
+            )
+    if _table_exists("company_tax_profiles"):
+        db.session.execute(
+            text(
+                "UPDATE company_tax_profiles "
+                "SET input_vat_deductible = 0 "
+                "WHERE taxpayer_type = 'small_scale'"
+            )
+        )
+
+    if not _table_exists("company_tax_declarations"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_tax_declarations (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  project_id INTEGER,
+                  period_start DATE NOT NULL,
+                  period_end DATE NOT NULL,
+                  period_label VARCHAR(128) NOT NULL,
+                  tax_type VARCHAR(24) NOT NULL DEFAULT 'vat',
+                  estimated_cents BIGINT NOT NULL DEFAULT 0,
+                  declared_cents BIGINT NOT NULL DEFAULT 0,
+                  status VARCHAR(20) NOT NULL DEFAULT 'declared',
+                  declaration_date DATE,
+                  due_date DATE,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  updated_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if not _table_exists("company_tax_payments"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_tax_payments (
+                  id INTEGER PRIMARY KEY,
+                  declaration_id INTEGER NOT NULL,
+                  company_id INTEGER NOT NULL,
+                  project_id INTEGER,
+                  amount_cents BIGINT NOT NULL,
+                  payment_date DATE NOT NULL,
+                  fund_account VARCHAR(16) NOT NULL DEFAULT 'public',
+                  payment_method VARCHAR(32) NOT NULL DEFAULT '银行转账',
+                  voucher_filename VARCHAR(256),
+                  voucher_path VARCHAR(512),
+                  voucher_sha256 VARCHAR(64),
+                  is_void BOOLEAN NOT NULL DEFAULT 0,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(declaration_id) REFERENCES company_tax_declarations(id) ON DELETE CASCADE,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+
+    for table_name, columns in (
+        (
+            "company_tax_declarations",
+            (
+                "company_id",
+                "project_id",
+                "period_start",
+                "period_end",
+                "tax_type",
+                "status",
+            ),
+        ),
+        (
+            "company_tax_payments",
+            (
+                "declaration_id",
+                "company_id",
+                "project_id",
+                "payment_date",
+            ),
+        ),
+    ):
+        for column in columns:
+            db.session.execute(
+                text(
+                    f"CREATE INDEX IF NOT EXISTS "
+                    f"ix_{table_name}_{column} "
+                    f"ON {table_name} ({column})"
+                )
+            )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2113,6 +2238,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0014",
         "发票含税/不含税口径与不可变税务期间快照",
         _migration_0014_tax_accounting_controls,
+    ),
+    (
+        "0015",
+        "统一税费规则、税费申报与实际缴纳台账",
+        _migration_0015_tax_declarations_and_rules,
     ),
 ]
 

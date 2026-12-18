@@ -1,7 +1,7 @@
 """公司/项目利润、税额测算与可分配利润。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -23,6 +23,7 @@ from ..models import (
 )
 from .companies import tax_profile_for_company
 from .invoices import tax_allocations_by_transaction
+from ..tax_rules import small_scale_exemption_applies
 
 
 def _round_money(value) -> int:
@@ -50,6 +51,7 @@ class ProjectProfitRow:
     surtax_rate: Decimal
     dividend_tax_rate: Decimal
     taxpayer_type: str
+    input_vat_deductible: bool
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,7 @@ class CompanyProfitReport:
     declared_dividend_cents: int
     paid_dividend_cents: int
     remaining_distributable_cents: int
+    vat_exemption_applied: bool
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,7 @@ def _project_profit_row(
     surtax_rate: Decimal,
     default_vat_rate: Decimal,
     dividend_tax_rate: Decimal,
+    input_vat_deductible: bool,
 ) -> ProjectProfitRow:
     gross_revenue = 0
     revenue_ex_vat = 0
@@ -147,6 +151,9 @@ def _project_profit_row(
     allocated_input = 0
     cash_received = 0
     cash_paid = 0
+    allows_input_vat = taxpayer_type == "general" and bool(
+        input_vat_deductible
+    )
 
     for tx in transactions:
         tax = tax_by_tx.get(int(tx.id), {})
@@ -186,17 +193,17 @@ def _project_profit_row(
             in_alloc = int(tax.get("input_allocated", 0) or 0)
             in_net = int(tax.get("input_net", 0) or 0)
             in_tax = int(tax.get("input_tax", 0) or 0)
-            in_deductible = int(
-                tax.get("input_deductible_tax", 0) or 0
+            in_deductible = (
+                int(tax.get("input_deductible_tax", 0) or 0)
+                if allows_input_vat
+                else 0
             )
             allocated_input += in_alloc
             input_tax += in_tax
             deductible_input_tax += in_deductible
-            if taxpayer_type == "general" and in_deductible:
+            if allows_input_vat and in_deductible:
                 # 可抵扣部分按未税金额，未开票/不可抵扣部分按含税金额。
                 cost_ex_vat += in_net + max(paid - in_alloc, 0)
-            elif taxpayer_type == "general":
-                cost_ex_vat += paid
             else:
                 cost_ex_vat += paid
             if tx.settled:
@@ -229,6 +236,7 @@ def _project_profit_row(
         surtax_rate=surtax_rate,
         dividend_tax_rate=dividend_tax_rate,
         taxpayer_type=taxpayer_type,
+        input_vat_deductible=allows_input_vat,
     )
 
 
@@ -274,6 +282,10 @@ def project_profit_row(
         surtax_rate=Decimal(profile.surtax_rate or 0),
         default_vat_rate=Decimal(profile.default_vat_rate or 0),
         dividend_tax_rate=Decimal(profile.dividend_tax_rate or 0),
+        input_vat_deductible=bool(
+            profile.input_vat_deductible
+            and (profile.taxpayer_type or company.taxpayer_type) == "general"
+        ),
     )
 
 
@@ -295,6 +307,9 @@ def company_profit_report(
     cit_rate = Decimal(profile.corporate_income_tax_rate or 0)
     reserve_rate = Decimal(profile.statutory_reserve_rate or 0)
     dividend_tax_rate = Decimal(profile.dividend_tax_rate or 0)
+    input_vat_deductible = bool(
+        profile.input_vat_deductible and taxpayer_type == "general"
+    )
 
     projects = company_projects(int(company.id), company)
     project_ids = [int(project.id) for project in projects]
@@ -329,6 +344,7 @@ def company_profit_report(
                 surtax_rate=surtax_rate,
                 default_vat_rate=default_vat_rate,
                 dividend_tax_rate=dividend_tax_rate,
+                input_vat_deductible=input_vat_deductible,
             )
         )
 
@@ -354,14 +370,30 @@ def company_profit_report(
     deductible_input = sum(
         row.deductible_input_tax_cents for row in project_rows
     )
-    if taxpayer_type == "general":
+    vat_exemption_applied = small_scale_exemption_applies(
+        profile, start_date, end_date, revenue_ex_vat
+    )
+    if vat_exemption_applied:
+        vat_payable = 0
+        input_tax_carryforward = 0
+        surtax = 0
+        project_rows = [
+            replace(
+                row,
+                vat_payable_cents=0,
+                estimated_surtax_cents=0,
+                operating_profit_cents=int(row.gross_profit_cents),
+            )
+            for row in project_rows
+        ]
+    elif taxpayer_type == "general":
         vat_payable = max(output_tax - deductible_input, 0)
+        input_tax_carryforward = max(deductible_input - output_tax, 0)
+        surtax = _round_money(Decimal(vat_payable) * surtax_rate)
     else:
         vat_payable = max(output_tax, 0)
-    input_tax_carryforward = max(
-        deductible_input - output_tax, 0
-    ) if taxpayer_type == "general" else 0
-    surtax = _round_money(Decimal(vat_payable) * surtax_rate)
+        input_tax_carryforward = 0
+        surtax = _round_money(Decimal(vat_payable) * surtax_rate)
     profit_before_cit = revenue_ex_vat - cost_ex_vat - surtax - operating_expenses
     cit = _round_money(
         Decimal(max(profit_before_cit, 0)) * cit_rate
@@ -439,6 +471,7 @@ def company_profit_report(
         remaining_distributable_cents=max(
             int(distributable) - int(declared), 0
         ),
+        vat_exemption_applied=vat_exemption_applied,
     )
 
 
@@ -495,9 +528,10 @@ def equal_dividend_estimate(
 
 def company_tax_snapshot_payload(
     report: CompanyProfitReport,
+    tax_position=None,
 ) -> dict:
     profile = report.tax_profile
-    return {
+    payload = {
         "company": {
             "id": int(report.company.id),
             "name": report.company.name,
@@ -510,6 +544,16 @@ def company_tax_snapshot_payload(
             "taxpayer_type": profile.taxpayer_type,
             "default_vat_rate": str(profile.default_vat_rate or 0),
             "default_price_tax_mode": profile.default_price_tax_mode,
+            "input_vat_deductible": bool(
+                profile.input_vat_deductible
+                and profile.taxpayer_type == "general"
+            ),
+            "small_scale_exemption_period": (
+                profile.small_scale_exemption_period
+            ),
+            "small_scale_exemption_threshold_cents": int(
+                profile.small_scale_exemption_threshold_cents or 0
+            ),
             "surtax_rate": str(profile.surtax_rate or 0),
             "corporate_income_tax_rate": str(
                 profile.corporate_income_tax_rate or 0
@@ -550,6 +594,18 @@ def company_tax_snapshot_payload(
             for row in report.project_rows
         ],
     }
+    if tax_position is not None:
+        payload["tax_position"] = {
+            "declared_cents": int(tax_position.total_declared_cents),
+            "paid_cents": int(tax_position.total_paid_cents),
+            "reserve_cents": int(tax_position.total_reserve_cents),
+            "vat_reserve_cents": int(tax_position.vat_reserve_cents),
+            "surtax_reserve_cents": int(
+                tax_position.surtax_reserve_cents
+            ),
+            "cit_reserve_cents": int(tax_position.cit_reserve_cents),
+        }
+    return payload
 
 
 def create_company_tax_snapshot(
@@ -574,6 +630,14 @@ def create_company_tax_snapshot(
 
     report = company_profit_report(
         company, start_date=start_date, end_date=end_date
+    )
+    from .taxes import company_tax_position
+
+    tax_position = company_tax_position(
+        company,
+        start_date=start_date,
+        end_date=end_date,
+        report=report,
     )
     profile = report.tax_profile
     snapshot = CompanyTaxSnapshot(
@@ -625,7 +689,7 @@ def create_company_tax_snapshot(
             report.remaining_distributable_cents
         ),
         detail_json=json.dumps(
-            company_tax_snapshot_payload(report),
+            company_tax_snapshot_payload(report, tax_position),
             ensure_ascii=False,
             separators=(",", ":"),
         ),

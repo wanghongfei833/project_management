@@ -872,6 +872,7 @@ def project_detail(project_id: int):
     )
     expected_total_cents = int(link_summary.total_receivable_cents)
     project_profit = project_profit_row(p)
+    project_tax = project_tax_position(p, project_profit=project_profit)
     equal_dividend = equal_dividend_estimate(
         members,
         project_profit.operating_profit_cents,
@@ -1131,6 +1132,7 @@ def project_detail(project_id: int):
         broker_paid_cents=int(broker_paid_cents),
         finance=finance,
         project_profit=project_profit,
+        project_tax=project_tax,
         equal_dividend=equal_dividend,
         balance_after_by_tx_id=balance_after_by_tx_id,
         profit_realized_cents=int(profit_realized_cents),
@@ -1151,6 +1153,10 @@ def project_detail(project_id: int):
         public_balance_cents=int(fund_balances.public_cents),
         pool_balance_cents=int(fund_balances.pool_cents),
         available_fund_cents=int(fund_balances.total_cents),
+        tax_reserve_cents=int(project_tax.total_reserve_cents),
+        available_after_tax_cents=int(
+            fund_balances.total_cents - project_tax.total_reserve_cents
+        ),
         can_manage_fund_pool=can_pay_for_project(int(p.id)),
         can_manage_outsourcing=can_manage_outsourcing,
         outsourcing_summary=outsourcing_summary,

@@ -40,6 +40,8 @@ from ..forms import (
     ChangePasswordForm,
     CompanyExpenseForm,
     CompanyShareholderForm,
+    CompanyTaxDeclarationForm,
+    CompanyTaxPaymentForm,
     CompanyTaxProfileForm,
     CP_EXPENSE_BROKER,
     CP_EXPENSE_MEMBER,
@@ -80,6 +82,8 @@ from ..models import (
     Company,
     CompanyExpense,
     CompanyShareholder,
+    CompanyTaxDeclaration,
+    CompanyTaxPayment,
     CompanyTaxSnapshot,
     CompanyTaxProfile,
     CompanyUserRole,
@@ -131,6 +135,7 @@ from ..upload_paths import (
     attachment_disk_suffix,
     attachment_display_name,
     project_update_attachment_relpath,
+    tax_payment_voucher_relpath,
     transaction_attachment_relpath,
 )
 from ..pending import pending_items_for_user
@@ -159,8 +164,10 @@ from ..services.money import *  # noqa: F401,F403
 from ..services.attachments import *  # noqa: F401,F403
 from ..services.fund_pool import *  # noqa: F401,F403
 from ..services.invoices import *  # noqa: F401,F403
+from ..services.taxes import *  # noqa: F401,F403
 from ..services.subcontracts import *  # noqa: F401,F403
 from ..services.outsourcing import *  # noqa: F401,F403
+from ..tax_rules import *  # noqa: F401,F403
 
 # 蓝图对象：所有路由都注册在名为 main 的蓝图里，url_for('main.xxx') 保持不变
 from . import bp  # noqa: E402,F401

@@ -84,3 +84,14 @@ def invoice_attachment_relpath(
         f"companies/{int(company_id)}/invoices/"
         f"i{int(invoice_id)}_{d}{suffix}"
     )
+
+
+def tax_payment_voucher_relpath(
+    company_id: int, payment_id: int, digest_hex: str, display_name: str
+) -> str:
+    suffix = attachment_disk_suffix(display_name)
+    d = digest_hex[:16]
+    return (
+        f"companies/{int(company_id)}/tax/"
+        f"p{int(payment_id)}_{d}{suffix}"
+    )

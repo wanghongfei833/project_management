@@ -17,6 +17,7 @@
   </div>
   <div class="d-flex gap-2">
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">查看发票台账</a>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.company_tax_page', start=start_date.isoformat(), end=end_date.isoformat()) }}">税费申报与缴纳</a>
     <a class="btn btn-sm btn-primary" href="{{ url_for('main.company_dividends_page', start=start_date.isoformat(), end=end_date.isoformat()) }}">分红与到手核算</a>
   </div>
 </div>
@@ -84,6 +85,16 @@
     <div class="value">¥ {{ report.corporate_income_tax_cents|money }}</div>
   </div>
   <div class="company-profit-card">
+    <div class="label">税费预留（待缴）</div>
+    <div class="value text-warning-emphasis">¥ {{ tax_position.total_reserve_cents|money }}</div>
+    <div class="small text-muted mt-1">预计税 − 已登记缴纳</div>
+  </div>
+  <div class="company-profit-card">
+    <div class="label">已登记缴纳税费</div>
+    <div class="value">¥ {{ tax_position.total_paid_cents|money }}</div>
+    <div class="small text-muted mt-1">不重复扣减项目营业利润</div>
+  </div>
+  <div class="company-profit-card">
     <div class="label">公司税后利润</div>
     <div class="value {% if report.net_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ report.net_profit_cents|money }}</div>
   </div>
@@ -108,6 +119,12 @@
 {% if report.input_tax_carryforward_cents > 0 %}
   <div class="alert alert-info py-2 small">
     当前可抵扣进项税大于销项税，估算留抵税额为 <strong>¥ {{ report.input_tax_carryforward_cents|money }}</strong>。
+  </div>
+{% endif %}
+
+{% if tax_position.vat_exemption_applied %}
+  <div class="alert alert-success py-2 small">
+    当前期间已按公司小规模免税档案计算，本期间应纳增值税为 ¥0.00。
   </div>
 {% endif %}
 

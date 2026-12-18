@@ -17,7 +17,7 @@
     {% endif %}
   </div>
   <div class="project-panel-body">
-    <div class="project-mini-grid three mb-3">
+    <div class="project-mini-grid mb-3">
       <div class="project-mini-stat">
         <div class="label"><i class="bi bi-bank me-1"></i>对公账户余额</div>
         <div class="value {% if public_balance_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ public_balance_cents|money }}</div>
@@ -27,14 +27,23 @@
         <div class="value {% if pool_balance_cents < 0 %}text-danger{% else %}text-info{% endif %}">¥ {{ pool_balance_cents|money }}</div>
       </div>
       <div class="project-mini-stat">
-        <div class="label"><i class="bi bi-cash-stack me-1"></i>项目可用资金合计</div>
-        <div class="value {% if available_fund_cents < 0 %}text-danger{% else %}text-primary{% endif %}">¥ {{ available_fund_cents|money }}</div>
+        <div class="label"><i class="bi bi-receipt me-1"></i>项目税费预留（待缴）</div>
+        <div class="value text-warning-emphasis">¥ {{ tax_reserve_cents|money }}</div>
+      </div>
+      <div class="project-mini-stat">
+        <div class="label"><i class="bi bi-cash-stack me-1"></i>扣除税费预留后可用</div>
+        <div class="value {% if available_after_tax_cents < 0 %}text-danger{% else %}text-primary{% endif %}">¥ {{ available_after_tax_cents|money }}</div>
+        <div class="small text-muted mt-1">项目可用资金合计 ¥ {{ available_fund_cents|money }}</div>
       </div>
     </div>
 
     <div class="alert alert-light border py-2 small mb-3" style="background:#f8fafc;">
       公户与资金池之间的划转只改变资金所在账户，不计收入、不计支出，也不改变项目利润。
-      若工资中一部分是真实人工成本，请把该部分单独登记为支出，剩余代管资金再登记为划转。
+      税费预留是管理口径，不会自动从账户扣款；只有财务在“税费申报与缴纳”中登记实际缴纳后，才会减少对应资金账户。
+      <span class="d-block mt-1">
+        当前预计增值税 ¥{{ project_tax.estimated_vat_cents|money }}，预计附加税 ¥{{ project_tax.estimated_surtax_cents|money }}，
+        已归属缴纳 ¥{{ project_tax.total_paid_cents|money }}。
+      </span>
     </div>
 
     <div class="d-flex justify-content-between align-items-center mb-2">
