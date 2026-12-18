@@ -799,11 +799,18 @@
             <div class="project-kpi-note">客户侧剩余应收 ¥ {{ remaining_gross_cents|money }}</div>
           </div>
           <div class="project-kpi is-amber">
-            <div class="project-kpi-label">已实现净利润</div>
-            <div class="project-kpi-value">¥ {{ profit_realized_cents|money }}</div>
-            <div class="project-kpi-note">全额回款后预计 ¥ {{ profit_if_fully_collected_cents|money }}</div>
+            <div class="project-kpi-label">项目估算营业利润</div>
+            <div class="project-kpi-value">¥ {{ project_profit.operating_profit_cents|money }}</div>
+            <div class="project-kpi-note">不含税收入 ¥ {{ project_profit.revenue_ex_vat_cents|money }} · 现金结余 ¥ {{ profit_realized_cents|money }}</div>
           </div>
         </div>
+        {% if project_profit.uninvoiced_income_cents > 0 %}
+          <div class="alert alert-warning py-2 small mt-3 mb-0">
+            当前有 <strong>¥ {{ project_profit.uninvoiced_income_cents|money }}</strong> 收入尚未关联发票，不含税收入、销项税和营业利润暂按公司默认税率
+            <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong> 估算；正式开票后会自动按发票口径修正。
+            现金结余仍按实际收付款统计。
+          </div>
+        {% endif %}
         <div class="project-side-card mt-3">
           <div class="d-flex justify-content-between align-items-center gap-3 mb-2">
             <div>
@@ -932,16 +939,17 @@
                 <div class="value text-danger">¥ {{ paid_cents|money }}</div>
               </div>
               <div class="project-mini-stat">
-                <div class="label">已实现净利润</div>
-                <div class="value {% if profit_realized_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ profit_realized_cents|money }}</div>
+                <div class="label">不含税收入（估算）</div>
+                <div class="value text-success">¥ {{ project_profit.revenue_ex_vat_cents|money }}</div>
               </div>
               <div class="project-mini-stat">
-                <div class="label">全额回款后预计利润</div>
-                <div class="value">¥ {{ profit_if_fully_collected_cents|money }}</div>
+                <div class="label">项目估算营业利润</div>
+                <div class="value {% if project_profit.operating_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ project_profit.operating_profit_cents|money }}</div>
               </div>
             </div>
             <div class="small text-muted mt-3">
-              支出按财务实付金额统计；审批中、待付款或已作废流水不会提前进入收益。
+              经营利润按已生效流水估算：不含税收入 − 计税成本 − 估算附加税；支出按财务实付金额统计。
+              企业所得税、股东分红个税在公司利润和分红页面继续核算。
             </div>
           </div>
         </div>

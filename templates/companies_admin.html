@@ -69,6 +69,13 @@
                 <option value="general" {% if company.taxpayer_type == 'general' %}selected{% endif %}>一般纳税人</option>
               </select>
             </div>
+            <div class="col-md-3">
+              <label class="form-label small">默认发票金额口径</label>
+              <select name="default_price_tax_mode" class="form-select form-select-sm">
+                <option value="inclusive" {% if profile.default_price_tax_mode != 'exclusive' %}selected{% endif %}>含税金额（价税合计）</option>
+                <option value="exclusive" {% if profile.default_price_tax_mode == 'exclusive' %}selected{% endif %}>不含税金额（税额另加）</option>
+              </select>
+            </div>
             <div class="col-md-2">
               <label class="form-label small">默认增值税率 %</label>
               <input class="form-control form-control-sm" name="default_vat_rate_percent" type="number" step="0.01" value="{{ rate_percent(profile.default_vat_rate) }}">

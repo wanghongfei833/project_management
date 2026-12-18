@@ -173,6 +173,7 @@
                 {{ direction_labels.get(inv.direction, inv.direction) }}
               </span>
               {% if inv.is_red %}<span class="invoice-badge gray ms-1">红字</span>{% endif %}
+              <span class="invoice-badge {{ 'blue' if inv.price_tax_mode == 'exclusive' else 'gray' }} ms-1">{{ '不含税' if inv.price_tax_mode == 'exclusive' else '含税' }}</span>
             </td>
             <td>
               <div class="fw-semibold">{{ type_labels.get(inv.invoice_type, inv.invoice_type) }}</div>

@@ -44,6 +44,17 @@ def _populate_invoice_form(
     ]
 
 
+def _ensure_tax_rate_choice(form: InvoiceForm, value) -> str:
+    rate = normalize_tax_rate(value)
+    rate_text = str(rate.normalize())
+    existing = {str(choice) for choice, _ in form.tax_rate.choices}
+    if rate_text not in existing:
+        form.tax_rate.choices = list(form.tax_rate.choices) + [
+            (rate_text, f"{rate * 100:.2f}%")
+        ]
+    return rate_text
+
+
 def _invoice_to_form(invoice: Invoice, form: InvoiceForm) -> None:
     form.direction.data = invoice.direction
     form.project_id.data = int(invoice.project_id or 0)
@@ -56,18 +67,17 @@ def _invoice_to_form(invoice: Invoice, form: InvoiceForm) -> None:
     form.buyer_name.data = invoice.buyer_name or ""
     form.buyer_tax_no.data = invoice.buyer_tax_no or ""
     form.description.data = invoice.description or ""
-    form.total_yuan.data = cents_to_yuan(abs(int(invoice.total_cents or 0)))
+    price_tax_mode = normalize_price_tax_mode(invoice.price_tax_mode)
+    entered_cents = (
+        invoice.amount_excl_tax_cents
+        if price_tax_mode == "exclusive"
+        else invoice.total_cents
+    )
+    form.total_yuan.data = cents_to_yuan(abs(int(entered_cents or 0)))
+    form.price_tax_mode.data = price_tax_mode
     form.is_deductible.data = bool(invoice.is_deductible)
     form.note.data = invoice.note or ""
-    rate_text = str(
-        Decimal(invoice.tax_rate or 0).quantize(Decimal("0.0001")).normalize()
-    )
-    existing_values = {str(value) for value, _ in form.tax_rate.choices}
-    if rate_text not in existing_values:
-        form.tax_rate.choices = list(form.tax_rate.choices) + [
-            (rate_text, f"{Decimal(rate_text) * 100:.2f}%")
-        ]
-    form.tax_rate.data = rate_text
+    form.tax_rate.data = _ensure_tax_rate_choice(form, invoice.tax_rate)
 
 
 def _apply_invoice_form(
@@ -77,9 +87,10 @@ def _apply_invoice_form(
     project: Project | None,
 ) -> None:
     rate = normalize_tax_rate(form.tax_rate.data)
-    total_cents = abs(yuan_to_cents(form.total_yuan.data))
-    net_cents, tax_cents, total_cents = split_gross_amount(
-        total_cents, rate
+    entered_cents = abs(yuan_to_cents(form.total_yuan.data))
+    price_tax_mode = normalize_price_tax_mode(form.price_tax_mode.data)
+    net_cents, tax_cents, total_cents = split_tax_amount(
+        entered_cents, rate, price_tax_mode
     )
     invoice.direction = form.direction.data
     invoice.project_id = int(project.id) if project is not None else None
@@ -98,6 +109,7 @@ def _apply_invoice_form(
         invoice.buyer_name = invoice.buyer_name or company.name
         invoice.buyer_tax_no = invoice.buyer_tax_no or company.tax_no
     invoice.description = (form.description.data or "").strip() or None
+    invoice.price_tax_mode = price_tax_mode
     invoice.amount_excl_tax_cents = int(net_cents)
     invoice.tax_rate = rate
     invoice.tax_amount_cents = int(tax_cents)
@@ -221,7 +233,13 @@ def invoices_new():
         form.issue_date.data = date.today()
         project_id = request.args.get("project_id", type=int) or 0
         form.project_id.data = int(project_id)
-        form.tax_rate.data = "0.13" if company.taxpayer_type == "general" else "0.01"
+        profile = tax_profile_for_company(int(company.id))
+        form.tax_rate.data = _ensure_tax_rate_choice(
+            form, profile.default_vat_rate
+        )
+        form.price_tax_mode.data = normalize_price_tax_mode(
+            profile.default_price_tax_mode
+        )
         if form.direction.data == "output":
             form.seller_name.data = company.name
             form.seller_tax_no.data = company.tax_no or ""
@@ -511,6 +529,7 @@ def invoice_red_flush(invoice_id: int):
         buyer_tax_no=invoice.buyer_tax_no,
         description=f"红冲原发票 {invoice.invoice_number}",
         amount_excl_tax_cents=-int(invoice.amount_excl_tax_cents or 0),
+        price_tax_mode=normalize_price_tax_mode(invoice.price_tax_mode),
         tax_rate=invoice.tax_rate,
         tax_amount_cents=-int(invoice.tax_amount_cents or 0),
         total_cents=-int(invoice.total_cents or 0),

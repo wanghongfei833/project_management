@@ -44,18 +44,22 @@
           <label class="form-label">{{ form.invoice_number.label.text }} <span class="text-danger">*</span></label>
           {{ form.invoice_number(class="form-control") }}
         </div>
-        <div class="col-md-3">
+        <div class="col-md-2">
           <label class="form-label">{{ form.total_yuan.label.text }} <span class="text-danger">*</span></label>
           {{ form.total_yuan(class="form-control", id="invoice_total") }}
         </div>
-        <div class="col-md-3">
+        <div class="col-md-2">
+          <label class="form-label">{{ form.price_tax_mode.label.text }}</label>
+          {{ form.price_tax_mode(class="form-select", id="invoice_price_tax_mode") }}
+        </div>
+        <div class="col-md-2">
           <label class="form-label">{{ form.tax_rate.label.text }}</label>
           {{ form.tax_rate(class="form-select", id="invoice_tax_rate") }}
         </div>
 
         <div class="col-12">
           <div class="alert alert-light border py-2 mb-0 small" id="invoice_calc_preview">
-            按价税合计和税率自动拆分未税金额与税额。
+            选择金额口径后，系统会自动拆分未税金额、税额和价税合计。
           </div>
         </div>
 
@@ -116,6 +120,7 @@
     var deductibleWrap = document.getElementById('invoice_deductible_wrap');
     var totalEl = document.getElementById('invoice_total');
     var rateEl = document.getElementById('invoice_tax_rate');
+    var modeEl = document.getElementById('invoice_price_tax_mode');
     var preview = document.getElementById('invoice_calc_preview');
 
     function syncDeductible() {
@@ -125,16 +130,19 @@
 
     function syncPreview() {
       if (!preview || !totalEl || !rateEl) return;
-      var total = Number(String(totalEl.value || '').replace(/,/g, '')) || 0;
+      var entered = Number(String(totalEl.value || '').replace(/,/g, '')) || 0;
       var rate = Number(rateEl.value) || 0;
-      var net = total / (1 + rate);
-      var tax = total - net;
-      preview.textContent = '按当前税率自动拆分：未税金额 ¥' + net.toFixed(2) + '，税额 ¥' + tax.toFixed(2) + '，价税合计 ¥' + total.toFixed(2) + '。';
+      var mode = modeEl ? modeEl.value : 'inclusive';
+      var net = mode === 'exclusive' ? entered : entered / (1 + rate);
+      var tax = mode === 'exclusive' ? entered * rate : entered - net;
+      var total = net + tax;
+      preview.textContent = '按当前口径自动拆分：未税金额 ¥' + net.toFixed(2) + '，税额 ¥' + tax.toFixed(2) + '，价税合计 ¥' + total.toFixed(2) + '。';
     }
 
     if (direction) direction.addEventListener('change', syncDeductible);
     if (totalEl) totalEl.addEventListener('input', syncPreview);
     if (rateEl) rateEl.addEventListener('change', syncPreview);
+    if (modeEl) modeEl.addEventListener('change', syncPreview);
     syncDeductible();
     syncPreview();
   })();

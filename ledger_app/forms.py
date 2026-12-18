@@ -272,6 +272,11 @@ INVOICE_TAX_RATE_CHOICES = [
     ("0.13", "13%"),
 ]
 
+INVOICE_PRICE_TAX_MODE_CHOICES = [
+    ("inclusive", "含税金额（价税合计）"),
+    ("exclusive", "不含税金额（税额另加）"),
+]
+
 
 class InvoiceForm(FlaskForm):
     direction = SelectField(
@@ -320,10 +325,16 @@ class InvoiceForm(FlaskForm):
         "项目/服务摘要", validators=[Optional(), Length(max=512)]
     )
     total_yuan = CommaDecimalField(
-        "价税合计（元）",
+        "开票金额（元）",
         places=2,
         rounding=None,
         validators=[DataRequired(), NumberRange(min=0.01)],
+    )
+    price_tax_mode = SelectField(
+        "金额口径",
+        choices=INVOICE_PRICE_TAX_MODE_CHOICES,
+        default="inclusive",
+        validators=[DataRequired()],
     )
     tax_rate = SelectField(
         "税率",

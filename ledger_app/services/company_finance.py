@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+import json
 
 from sqlalchemy import or_
 
@@ -11,6 +12,7 @@ from ..extensions import db
 from ..models import (
     Company,
     CompanyExpense,
+    CompanyTaxSnapshot,
     CompanyTaxProfile,
     DividendDeclaration,
     DividendPayout,
@@ -33,6 +35,7 @@ class ProjectProfitRow:
     revenue_ex_vat_cents: int
     gross_cost_cents: int
     cost_ex_vat_cents: int
+    gross_profit_cents: int
     output_tax_cents: int
     input_tax_cents: int
     deductible_input_tax_cents: int
@@ -41,6 +44,7 @@ class ProjectProfitRow:
     operating_profit_cents: int
     uninvoiced_income_cents: int
     uninvoiced_expense_cents: int
+    default_vat_rate: Decimal
 
 
 @dataclass(frozen=True)
@@ -179,13 +183,15 @@ def _project_profit_row(
     else:
         project_vat = max(output_tax, 0)
     estimated_surtax = _round_money(Decimal(project_vat) * surtax_rate)
-    operating_profit = revenue_ex_vat - cost_ex_vat - estimated_surtax
+    gross_profit = revenue_ex_vat - cost_ex_vat
+    operating_profit = gross_profit - estimated_surtax
     return ProjectProfitRow(
         project=project,
         gross_revenue_cents=int(gross_revenue),
         revenue_ex_vat_cents=int(revenue_ex_vat),
         gross_cost_cents=int(gross_cost),
         cost_ex_vat_cents=int(cost_ex_vat),
+        gross_profit_cents=int(gross_profit),
         output_tax_cents=int(output_tax),
         input_tax_cents=int(input_tax),
         deductible_input_tax_cents=int(deductible_input_tax),
@@ -194,6 +200,51 @@ def _project_profit_row(
         operating_profit_cents=int(operating_profit),
         uninvoiced_income_cents=max(gross_revenue - allocated_output, 0),
         uninvoiced_expense_cents=max(gross_cost - allocated_input, 0),
+        default_vat_rate=default_vat_rate,
+    )
+
+
+def project_profit_row(
+    project: Project,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> ProjectProfitRow:
+    """按当前公司税务档案实时计算单个项目的税务口径利润。"""
+    company = project.company
+    if company is None:
+        company = Company.query.filter_by(is_default=True).order_by(
+            Company.id.asc()
+        ).first()
+    if company is None:
+        raise ValueError("项目未关联公司，无法计算税务口径利润")
+
+    profile_date = end_date or date.today()
+    profile = tax_profile_for_company(
+        int(company.id), on_date=profile_date
+    )
+    query = Transaction.query.filter(
+        Transaction.project_id == int(project.id),
+        Transaction.status == "active",
+        Transaction.is_void.is_(False),
+    )
+    if start_date is not None:
+        query = query.filter(Transaction.occur_date >= start_date)
+    if end_date is not None:
+        query = query.filter(Transaction.occur_date <= end_date)
+    transactions = query.order_by(
+        Transaction.occur_date.asc(), Transaction.id.asc()
+    ).all()
+    tax_by_tx = tax_allocations_by_transaction(
+        int(company.id), [int(tx.id) for tx in transactions]
+    )
+    return _project_profit_row(
+        project,
+        transactions,
+        tax_by_tx,
+        taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
+        surtax_rate=Decimal(profile.surtax_rate or 0),
+        default_vat_rate=Decimal(profile.default_vat_rate or 0),
     )
 
 
@@ -302,6 +353,7 @@ def company_profit_report(
         DividendPayout.query.filter(
             DividendPayout.company_id == int(company.id),
             DividendPayout.status == "paid",
+            DividendPayout.payout_type == "shareholder_dividend",
         )
         .all()
     )
@@ -358,6 +410,149 @@ def company_profit_report(
             int(distributable) - int(declared), 0
         ),
     )
+
+
+def company_tax_snapshot_payload(
+    report: CompanyProfitReport,
+) -> dict:
+    profile = report.tax_profile
+    return {
+        "company": {
+            "id": int(report.company.id),
+            "name": report.company.name,
+        },
+        "period": {
+            "start": report.start_date.isoformat(),
+            "end": report.end_date.isoformat(),
+        },
+        "tax_profile": {
+            "taxpayer_type": profile.taxpayer_type,
+            "default_vat_rate": str(profile.default_vat_rate or 0),
+            "default_price_tax_mode": profile.default_price_tax_mode,
+            "surtax_rate": str(profile.surtax_rate or 0),
+            "corporate_income_tax_rate": str(
+                profile.corporate_income_tax_rate or 0
+            ),
+            "dividend_tax_rate": str(profile.dividend_tax_rate or 0),
+            "statutory_reserve_rate": str(
+                profile.statutory_reserve_rate or 0
+            ),
+        },
+        "projects": [
+            {
+                "project_id": int(row.project.id),
+                "project_name": row.project.name,
+                "gross_revenue_cents": int(row.gross_revenue_cents),
+                "revenue_ex_vat_cents": int(row.revenue_ex_vat_cents),
+                "gross_cost_cents": int(row.gross_cost_cents),
+                "cost_ex_vat_cents": int(row.cost_ex_vat_cents),
+                "gross_profit_cents": int(row.gross_profit_cents),
+                "output_tax_cents": int(row.output_tax_cents),
+                "deductible_input_tax_cents": int(
+                    row.deductible_input_tax_cents
+                ),
+                "estimated_surtax_cents": int(
+                    row.estimated_surtax_cents
+                ),
+                "operating_profit_cents": int(
+                    row.operating_profit_cents
+                ),
+                "cash_profit_cents": int(row.cash_profit_cents),
+                "uninvoiced_income_cents": int(
+                    row.uninvoiced_income_cents
+                ),
+                "uninvoiced_expense_cents": int(
+                    row.uninvoiced_expense_cents
+                ),
+            }
+            for row in report.project_rows
+        ],
+    }
+
+
+def create_company_tax_snapshot(
+    company: Company,
+    start_date: date,
+    end_date: date,
+    *,
+    period_label: str | None = None,
+    note: str | None = None,
+    created_by_user_id: int | None = None,
+) -> tuple[CompanyTaxSnapshot, bool]:
+    """生成不可变期间快照；同一期间重复提交返回已有快照。"""
+    if start_date > end_date:
+        raise ValueError("期间开始日期不能晚于结束日期")
+    existing = CompanyTaxSnapshot.query.filter_by(
+        company_id=int(company.id),
+        period_start=start_date,
+        period_end=end_date,
+    ).first()
+    if existing is not None:
+        return existing, False
+
+    report = company_profit_report(
+        company, start_date=start_date, end_date=end_date
+    )
+    profile = report.tax_profile
+    snapshot = CompanyTaxSnapshot(
+        company_id=int(company.id),
+        period_start=start_date,
+        period_end=end_date,
+        period_label=(period_label or f"{start_date} 至 {end_date}").strip(),
+        taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
+        default_vat_rate=Decimal(profile.default_vat_rate or 0),
+        surtax_rate=Decimal(profile.surtax_rate or 0),
+        corporate_income_tax_rate=Decimal(
+            profile.corporate_income_tax_rate or 0
+        ),
+        dividend_tax_rate=Decimal(profile.dividend_tax_rate or 0),
+        statutory_reserve_rate=Decimal(
+            profile.statutory_reserve_rate or 0
+        ),
+        gross_revenue_cents=int(report.gross_revenue_cents),
+        revenue_ex_vat_cents=int(report.revenue_ex_vat_cents),
+        gross_cost_cents=int(report.gross_cost_cents),
+        cost_ex_vat_cents=int(report.cost_ex_vat_cents),
+        gross_profit_cents=int(report.gross_profit_cents),
+        output_tax_cents=int(report.output_tax_cents),
+        input_tax_cents=int(report.input_tax_cents),
+        deductible_input_tax_cents=int(
+            report.deductible_input_tax_cents
+        ),
+        vat_payable_cents=int(report.vat_payable_cents),
+        input_tax_carryforward_cents=int(
+            report.input_tax_carryforward_cents
+        ),
+        surtax_cents=int(report.surtax_cents),
+        operating_expense_cents=int(report.operating_expense_cents),
+        profit_before_cit_cents=int(report.profit_before_cit_cents),
+        corporate_income_tax_cents=int(
+            report.corporate_income_tax_cents
+        ),
+        net_profit_cents=int(report.net_profit_cents),
+        statutory_reserve_cents=int(report.statutory_reserve_cents),
+        distributable_profit_cents=int(
+            report.distributable_profit_cents
+        ),
+        cash_received_cents=int(report.cash_received_cents),
+        cash_paid_cents=int(report.cash_paid_cents),
+        cash_profit_cents=int(report.cash_profit_cents),
+        declared_dividend_cents=int(report.declared_dividend_cents),
+        paid_dividend_cents=int(report.paid_dividend_cents),
+        remaining_distributable_cents=int(
+            report.remaining_distributable_cents
+        ),
+        detail_json=json.dumps(
+            company_tax_snapshot_payload(report),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        note=(note or "").strip() or None,
+        created_by_user_id=created_by_user_id,
+    )
+    db.session.add(snapshot)
+    db.session.flush()
+    return snapshot, True
 
 
 __all__ = [name for name in dir() if not name.startswith("__")]

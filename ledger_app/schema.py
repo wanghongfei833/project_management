@@ -1977,6 +1977,104 @@ def _migration_0013_company_finance() -> None:
     db.session.commit()
 
 
+def _migration_0014_tax_accounting_controls() -> None:
+    """发票含税/不含税口径与不可变税务期间快照。"""
+    if _table_exists("company_tax_profiles") and not _column_exists(
+        "company_tax_profiles", "default_price_tax_mode"
+    ):
+        db.session.execute(
+            text(
+                "ALTER TABLE company_tax_profiles ADD COLUMN "
+                "default_price_tax_mode VARCHAR(16) NOT NULL "
+                "DEFAULT 'inclusive'"
+            )
+        )
+    if _table_exists("invoices") and not _column_exists(
+        "invoices", "price_tax_mode"
+    ):
+        db.session.execute(
+            text(
+                "ALTER TABLE invoices ADD COLUMN price_tax_mode "
+                "VARCHAR(16) NOT NULL DEFAULT 'inclusive'"
+            )
+        )
+    if _table_exists("invoices") and _column_exists(
+        "invoices", "price_tax_mode"
+    ):
+        db.session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_invoices_price_tax_mode "
+                "ON invoices (price_tax_mode)"
+            )
+        )
+
+    if not _table_exists("company_tax_snapshots"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE company_tax_snapshots (
+                  id INTEGER PRIMARY KEY,
+                  company_id INTEGER NOT NULL,
+                  period_start DATE NOT NULL,
+                  period_end DATE NOT NULL,
+                  period_label VARCHAR(128) NOT NULL,
+                  taxpayer_type VARCHAR(16) NOT NULL DEFAULT 'small_scale',
+                  default_vat_rate NUMERIC(8,4) NOT NULL DEFAULT 0,
+                  surtax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.12,
+                  corporate_income_tax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.25,
+                  dividend_tax_rate NUMERIC(8,4) NOT NULL DEFAULT 0.20,
+                  statutory_reserve_rate NUMERIC(8,4) NOT NULL DEFAULT 0.10,
+                  gross_revenue_cents BIGINT NOT NULL DEFAULT 0,
+                  revenue_ex_vat_cents BIGINT NOT NULL DEFAULT 0,
+                  gross_cost_cents BIGINT NOT NULL DEFAULT 0,
+                  cost_ex_vat_cents BIGINT NOT NULL DEFAULT 0,
+                  gross_profit_cents BIGINT NOT NULL DEFAULT 0,
+                  output_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  input_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  deductible_input_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  vat_payable_cents BIGINT NOT NULL DEFAULT 0,
+                  input_tax_carryforward_cents BIGINT NOT NULL DEFAULT 0,
+                  surtax_cents BIGINT NOT NULL DEFAULT 0,
+                  operating_expense_cents BIGINT NOT NULL DEFAULT 0,
+                  profit_before_cit_cents BIGINT NOT NULL DEFAULT 0,
+                  corporate_income_tax_cents BIGINT NOT NULL DEFAULT 0,
+                  net_profit_cents BIGINT NOT NULL DEFAULT 0,
+                  statutory_reserve_cents BIGINT NOT NULL DEFAULT 0,
+                  distributable_profit_cents BIGINT NOT NULL DEFAULT 0,
+                  cash_received_cents BIGINT NOT NULL DEFAULT 0,
+                  cash_paid_cents BIGINT NOT NULL DEFAULT 0,
+                  cash_profit_cents BIGINT NOT NULL DEFAULT 0,
+                  declared_dividend_cents BIGINT NOT NULL DEFAULT 0,
+                  paid_dividend_cents BIGINT NOT NULL DEFAULT 0,
+                  remaining_distributable_cents BIGINT NOT NULL DEFAULT 0,
+                  detail_json TEXT,
+                  note TEXT,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE CASCADE,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+                )
+                """
+            )
+        )
+    if _table_exists("company_tax_snapshots"):
+        db.session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_company_tax_snapshots_company_id "
+                "ON company_tax_snapshots (company_id)"
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_company_tax_snapshots_period "
+                "ON company_tax_snapshots "
+                "(company_id, period_start, period_end)"
+            )
+        )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2010,6 +2108,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0013",
         "公司经营费用、股东、分红和公司间交易",
         _migration_0013_company_finance,
+    ),
+    (
+        "0014",
+        "发票含税/不含税口径与不可变税务期间快照",
+        _migration_0014_tax_accounting_controls,
     ),
 ]
 

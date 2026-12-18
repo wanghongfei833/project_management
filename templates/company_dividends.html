@@ -152,6 +152,38 @@
   </div>
 </div>
 
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">领取人实际到手统计</div>
+  <div class="table-responsive">
+    <table class="table data-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>领取人</th>
+          <th class="text-end">税前合计</th>
+          <th class="text-end">代扣税合计</th>
+          <th class="text-end">到手合计</th>
+          <th class="text-end">已发放到手</th>
+          <th class="text-end">待发放到手</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in take_home_rows %}
+          <tr>
+            <td class="fw-semibold">{{ row.recipient_name }}</td>
+            <td class="text-end">¥ {{ row.gross_cents|money }}</td>
+            <td class="text-end">¥ {{ row.tax_cents|money }}</td>
+            <td class="text-end">¥ {{ row.net_cents|money }}</td>
+            <td class="text-end fw-semibold text-success">¥ {{ row.paid_net_cents|money }}</td>
+            <td class="text-end text-warning-emphasis">¥ {{ row.pending_net_cents|money }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="6" class="text-center text-muted py-3">暂无分红、提成或奖金记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
 <div class="card shadow-sm">
   <div class="card-header fw-semibold">分红决议与发放明细</div>
   <div class="card-body">

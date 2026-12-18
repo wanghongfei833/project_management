@@ -113,7 +113,8 @@
         </div>
         {% set inv_status = request.form.get('invoice_status', 'none') %}
         {% set inv_type = request.form.get('invoice_type', 'digital_general') %}
-        {% set inv_rate = request.form.get('invoice_tax_rate', ('0.13' if active_company and active_company.taxpayer_type == 'general' else '0.01')) %}
+        {% set inv_rate = request.form.get('invoice_tax_rate', invoice_default_tax_rate or '0') %}
+        {% set inv_mode = request.form.get('invoice_price_tax_mode', invoice_default_price_tax_mode or 'inclusive') %}
         <div class="col-12" id="tx_invoice_section">
           <div class="border rounded-3 p-3 bg-light-subtle">
             <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
@@ -158,7 +159,7 @@
                 <input type="date" name="invoice_date" class="form-control form-control-sm"
                        value="{{ request.form.get('invoice_date', today.isoformat() if today is defined else '') }}">
               </div>
-              <div class="col-md-3">
+              <div class="col-md-2">
                 <label class="form-label small mb-1">税率</label>
                 <select name="invoice_tax_rate" class="form-select form-select-sm">
                   {% for value, label in invoice_tax_rates %}
@@ -166,11 +167,19 @@
                   {% endfor %}
                 </select>
               </div>
-              <div class="col-md-4">
-                <label class="form-label small mb-1">发票价税合计（元）</label>
+              <div class="col-md-2">
+                <label class="form-label small mb-1">金额口径</label>
+                <select name="invoice_price_tax_mode" id="invoice_price_tax_mode" class="form-select form-select-sm">
+                  {% for value, label in invoice_price_tax_modes %}
+                    <option value="{{ value }}" {% if inv_mode == value %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small mb-1">开票金额（元）</label>
                 <input type="text" name="invoice_amount_yuan" class="form-control form-control-sm"
-                       value="{{ request.form.get('invoice_amount_yuan', '') }}" placeholder="留空则等于本笔流水金额">
-                <div class="form-text">部分开票时填写实际发票金额；一张发票跨多笔流水请在发票台账中归集。</div>
+                       value="{{ request.form.get('invoice_amount_yuan', '') }}" placeholder="留空则完整匹配本笔流水金额">
+                <div class="form-text">按所选口径填写；一张发票跨多笔流水请在发票台账中归集。</div>
               </div>
               <div class="col-md-5" id="invoice_deductible_wrap">
                 <label class="form-label small mb-1">进项抵扣</label>
@@ -178,6 +187,11 @@
                   <input class="form-check-input" type="checkbox" name="invoice_deductible" id="invoice_deductible" value="1"
                          {% if request.form.get('invoice_deductible') or (request.method == 'GET' and active_company and active_company.taxpayer_type == 'general') %}checked{% endif %}>
                   <label class="form-check-label small" for="invoice_deductible">该进项发票可抵扣（仅一般纳税人支出）</label>
+                </div>
+              </div>
+              <div class="col-12">
+                <div class="alert alert-light border py-2 mb-0 small" id="invoice_tx_preview">
+                  填写金额和税率后，将自动显示未税金额、税额及价税合计。
                 </div>
               </div>
               <div class="col-12">
@@ -218,6 +232,10 @@
   var invoiceNumberEl = document.getElementById('invoice_number');
   var invoiceDeductibleWrap = document.getElementById('invoice_deductible_wrap');
   var invoiceDeductibleEl = document.getElementById('invoice_deductible');
+  var invoiceAmountEl = document.querySelector('input[name="invoice_amount_yuan"]');
+  var invoiceRateEl = document.querySelector('select[name="invoice_tax_rate"]');
+  var invoiceModeEl = document.getElementById('invoice_price_tax_mode');
+  var invoicePreviewEl = document.getElementById('invoice_tx_preview');
 
   var incomeKeys = ['业主[甲方]', '其他（收入）'];
   var expenseKeys = ['项目人员', '报销款', '中介费', '供应商', '外包款', '业主退款', '其他'];
@@ -274,12 +292,30 @@
     if (invoiceDeductibleEl && txType !== 'expense') {
       invoiceDeductibleEl.checked = false;
     }
+    syncInvoicePreview();
+  }
+
+  function syncInvoicePreview() {
+    if (!invoicePreviewEl) return;
+    var entered = Number(String((invoiceAmountEl && invoiceAmountEl.value) || '').replace(/,/g, ''));
+    if (!invoiceAmountEl || !invoiceAmountEl.value || entered <= 0) {
+      invoicePreviewEl.textContent = '填写金额和税率后，将自动显示未税金额、税额及价税合计。';
+      return;
+    }
+    var rate = Number((invoiceRateEl && invoiceRateEl.value) || 0);
+    var mode = invoiceModeEl ? invoiceModeEl.value : 'inclusive';
+    var net = mode === 'exclusive' ? entered : entered / (1 + rate);
+    var tax = mode === 'exclusive' ? entered * rate : entered - net;
+    invoicePreviewEl.textContent = '未税金额 ¥' + net.toFixed(2) + '，税额 ¥' + tax.toFixed(2) + '，价税合计 ¥' + (net + tax).toFixed(2) + '。';
   }
 
   if (typeEl) typeEl.addEventListener('change', filterOptions);
   if (typeEl) typeEl.addEventListener('change', syncInvoiceSection);
   if (cpEl) cpEl.addEventListener('change', syncDisplay);
   if (invoiceStatusEl) invoiceStatusEl.addEventListener('change', syncInvoiceSection);
+  if (invoiceAmountEl) invoiceAmountEl.addEventListener('input', syncInvoicePreview);
+  if (invoiceRateEl) invoiceRateEl.addEventListener('change', syncInvoicePreview);
+  if (invoiceModeEl) invoiceModeEl.addEventListener('change', syncInvoicePreview);
   // 所有支出强制走财务付款闭环；收入才显示“已到账”勾选框。
   var settledWrap = document.getElementById('settled_wrap');
   var fundLabel = document.getElementById('fund_account_label');

@@ -120,6 +120,9 @@ def company_settings_update(company_id: int):
     taxpayer_type = request.form.get("taxpayer_type") or "small_scale"
     if taxpayer_type not in ("small_scale", "general"):
         taxpayer_type = "small_scale"
+    default_price_tax_mode = normalize_price_tax_mode(
+        request.form.get("default_price_tax_mode") or "inclusive"
+    )
     company.name = name
     company.short_name = short_name
     company.tax_no = (request.form.get("tax_no") or "").strip() or None
@@ -164,6 +167,7 @@ def company_settings_update(company_id: int):
         )
         db.session.add(profile)
     profile.taxpayer_type = taxpayer_type
+    profile.default_price_tax_mode = default_price_tax_mode
     profile.default_vat_rate = rates["default_vat_rate"]
     profile.corporate_income_tax_rate = rates["corporate_income_tax_rate"]
     profile.surtax_rate = rates["surtax_rate"]
@@ -231,6 +235,15 @@ def company_finance_page():
         .order_by(CompanyExpense.occur_date.desc(), CompanyExpense.id.desc())
         .all()
     )
+    snapshots = (
+        CompanyTaxSnapshot.query.filter_by(company_id=int(company.id))
+        .order_by(
+            CompanyTaxSnapshot.period_end.desc(),
+            CompanyTaxSnapshot.id.desc(),
+        )
+        .limit(24)
+        .all()
+    )
     return render_template(
         "company_finance.html",
         company=company,
@@ -239,6 +252,63 @@ def company_finance_page():
         end_date=end_date,
         expense_form=expense_form,
         expenses=expenses,
+        snapshots=snapshots,
+    )
+
+
+@bp.post("/company/finance/snapshots")
+@login_required
+def company_tax_snapshot_create():
+    company = _finance_company_required()
+    if company is None:
+        return redirect(url_for("main.dashboard"))
+    try:
+        start_date = date.fromisoformat(
+            (request.form.get("start") or "").strip()
+        )
+        end_date = date.fromisoformat(
+            (request.form.get("end") or "").strip()
+        )
+    except ValueError:
+        flash("请选择有效的期间开始和结束日期", "danger")
+        return redirect(url_for("main.company_finance_page"))
+    if start_date > end_date:
+        flash("期间开始日期不能晚于结束日期", "danger")
+        return redirect(
+            url_for(
+                "main.company_finance_page",
+                start=end_date.isoformat(),
+                end=start_date.isoformat(),
+            )
+        )
+    try:
+        snapshot, created = create_company_tax_snapshot(
+            company,
+            start_date,
+            end_date,
+            period_label=(request.form.get("period_label") or "").strip()
+            or None,
+            note=(request.form.get("note") or "").strip() or None,
+            created_by_user_id=int(current_user.id),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("main.company_finance_page"))
+    if created:
+        db.session.commit()
+        flash(
+            f"已生成 {snapshot.period_label} 的不可变税务结账快照",
+            "success",
+        )
+    else:
+        db.session.rollback()
+        flash("该期间已经存在结账快照，历史快照不会重复生成或被覆盖", "info")
+    return redirect(
+        url_for(
+            "main.company_finance_page",
+            start=start_date.isoformat(),
+            end=end_date.isoformat(),
+        )
     )
 
 
@@ -310,6 +380,39 @@ def company_dividends_page():
         .order_by(DividendPayout.status.asc(), DividendPayout.id.desc())
         .all()
     )
+    take_home_map: dict[str, dict] = {}
+    for payout in payouts:
+        if payout.status == "cancelled":
+            continue
+        row = take_home_map.setdefault(
+            payout.recipient_name,
+            {
+                "recipient_name": payout.recipient_name,
+                "gross_cents": 0,
+                "tax_cents": 0,
+                "net_cents": 0,
+                "paid_net_cents": 0,
+                "pending_net_cents": 0,
+            },
+        )
+        gross = int(payout.gross_cents or 0)
+        tax = int(payout.tax_cents or 0)
+        net = int(payout.net_cents or 0)
+        row["gross_cents"] += gross
+        row["tax_cents"] += tax
+        row["net_cents"] += net
+        if payout.status == "paid":
+            row["paid_net_cents"] += net
+        else:
+            row["pending_net_cents"] += net
+    take_home_rows = sorted(
+        take_home_map.values(),
+        key=lambda row: (
+            -int(row["paid_net_cents"]),
+            -int(row["net_cents"]),
+            row["recipient_name"],
+        ),
+    )
     shareholder_form = CompanyShareholderForm()
     shareholder_form.user_id.choices = [(0, "不关联系统账号")] + [
         (int(user.id), user.username)
@@ -333,6 +436,7 @@ def company_dividends_page():
         shareholder_form=shareholder_form,
         declaration_form=declaration_form,
         bonus_form=bonus_form,
+        take_home_rows=take_home_rows,
     )
 
 

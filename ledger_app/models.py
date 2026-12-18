@@ -87,6 +87,12 @@ class CompanyTaxProfile(db.Model):
     default_vat_rate = db.Column(
         db.Numeric(8, 4), nullable=False, default=0
     )
+    default_price_tax_mode = db.Column(
+        db.String(16),
+        nullable=False,
+        default="inclusive",
+        server_default="inclusive",
+    )
     corporate_income_tax_rate = db.Column(
         db.Numeric(8, 4), nullable=False, default=0.25
     )
@@ -1103,6 +1109,14 @@ class Invoice(db.Model):
     buyer_name = db.Column(db.String(256), nullable=True)
     buyer_tax_no = db.Column(db.String(64), nullable=True)
     description = db.Column(db.String(512), nullable=True)
+    # inclusive：录入金额为价税合计；exclusive：录入金额为不含税金额。
+    price_tax_mode = db.Column(
+        db.String(16),
+        nullable=False,
+        default="inclusive",
+        server_default="inclusive",
+        index=True,
+    )
     amount_excl_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
     tax_rate = db.Column(db.Numeric(8, 4), nullable=False, default=0)
     tax_amount_cents = db.Column(db.BigInteger, nullable=False, default=0)
@@ -1369,6 +1383,101 @@ class DividendPayout(db.Model):
         "CompanyShareholder", foreign_keys=[shareholder_id]
     )
     paid_by = db.relationship("User", foreign_keys=[paid_by_user_id])
+    created_by = db.relationship("User", foreign_keys=[created_by_user_id])
+
+
+class CompanyTaxSnapshot(db.Model):
+    """公司税务期间结账快照。生成后不随新流水或税率变化而改变。"""
+
+    __tablename__ = "company_tax_snapshots"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "company_id",
+            "period_start",
+            "period_end",
+            name="uq_company_tax_snapshots_period",
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    period_start = db.Column(db.Date, nullable=False, index=True)
+    period_end = db.Column(db.Date, nullable=False, index=True)
+    period_label = db.Column(db.String(128), nullable=False)
+
+    taxpayer_type = db.Column(
+        db.String(16), nullable=False, default="small_scale"
+    )
+    default_vat_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0
+    )
+    surtax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.12
+    )
+    corporate_income_tax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.25
+    )
+    dividend_tax_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.20
+    )
+    statutory_reserve_rate = db.Column(
+        db.Numeric(8, 4), nullable=False, default=0.10
+    )
+
+    gross_revenue_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    revenue_ex_vat_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    gross_cost_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    cost_ex_vat_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    gross_profit_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    output_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    input_tax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    deductible_input_tax_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    vat_payable_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    input_tax_carryforward_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    surtax_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    operating_expense_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    profit_before_cit_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    corporate_income_tax_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    net_profit_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    statutory_reserve_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    distributable_profit_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    cash_received_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    cash_paid_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    cash_profit_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    declared_dividend_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    paid_dividend_cents = db.Column(db.BigInteger, nullable=False, default=0)
+    remaining_distributable_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    detail_json = db.Column(db.Text, nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    company = db.relationship("Company", foreign_keys=[company_id])
     created_by = db.relationship("User", foreign_keys=[created_by_user_id])
 
 

@@ -61,6 +61,11 @@ TAX_RATE_CHOICES = [
     ("0.13", "13%"),
 ]
 
+PRICE_TAX_MODES = {
+    "inclusive": "含税金额",
+    "exclusive": "不含税金额",
+}
+
 
 def normalize_tax_rate(value) -> Decimal:
     try:
@@ -74,24 +79,45 @@ def normalize_tax_rate(value) -> Decimal:
     )
 
 
+def normalize_price_tax_mode(value) -> str:
+    mode = str(value or "inclusive").strip().lower()
+    return mode if mode in PRICE_TAX_MODES else "inclusive"
+
+
+def split_tax_amount(
+    amount_cents: int, tax_rate, price_tax_mode="inclusive"
+) -> tuple[int, int, int]:
+    """按金额口径拆分未税金额、税额和价税合计。"""
+    amount = int(amount_cents or 0)
+    rate = normalize_tax_rate(tax_rate)
+    mode = normalize_price_tax_mode(price_tax_mode)
+    if amount == 0:
+        return 0, 0, 0
+    if amount < 0:
+        net, tax, total = split_tax_amount(-amount, rate, mode)
+        return -net, -tax, -total
+    if mode == "exclusive":
+        net = amount
+        tax = int(
+            (Decimal(net) * rate).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
+        return net, tax, net + tax
+    net = int(
+        (Decimal(amount) / (Decimal("1") + rate)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+    tax = amount - net
+    return net, tax, amount
+
+
 def split_gross_amount(
     total_cents: int, tax_rate
 ) -> tuple[int, int, int]:
     """按价税合计和税率拆分未税金额、税额。"""
-    total = int(total_cents or 0)
-    rate = normalize_tax_rate(tax_rate)
-    if total == 0:
-        return 0, int(rate * 0), 0
-    if total < 0:
-        net, tax, gross = split_gross_amount(-total, rate)
-        return -net, -tax, -gross
-    net = int(
-        (Decimal(total) / (Decimal("1") + rate)).quantize(
-            Decimal("1"), rounding=ROUND_HALF_UP
-        )
-    )
-    tax = total - net
-    return net, tax, total
+    return split_tax_amount(total_cents, tax_rate, "inclusive")
 
 
 def find_duplicate_invoice(

@@ -34,6 +34,7 @@
     </h1>
     <div class="d-flex gap-2 align-items-center flex-wrap">
       <span class="badge text-bg-light border">{{ type_labels.get(invoice.invoice_type, invoice.invoice_type) }}</span>
+      <span class="badge text-bg-light border">{{ '不含税录入' if invoice.price_tax_mode == 'exclusive' else '含税录入' }}</span>
       <span class="badge {% if invoice.status == 'verified' %}text-bg-success{% elif invoice.status == 'pending' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">
         {{ status_labels.get(invoice.status, invoice.status) }}
       </span>

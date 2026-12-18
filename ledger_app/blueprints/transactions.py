@@ -1,5 +1,6 @@
 """transactions.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
 from ._common import *  # noqa: F401,F403
+from decimal import Decimal, ROUND_HALF_UP
 
 from ..services.payments import (
     PAYMENT_APPROVED,
@@ -128,22 +129,41 @@ def _parse_transaction_invoice_form(
     except ValueError:
         return None, "none", "开票日期格式不正确"
     tax_rate = normalize_tax_rate(request.form.get("invoice_tax_rate") or 0)
+    price_tax_mode = normalize_price_tax_mode(
+        request.form.get("invoice_price_tax_mode") or "inclusive"
+    )
     raw_amount = (request.form.get("invoice_amount_yuan") or "").strip()
     try:
-        invoice_total_cents = (
-            yuan_to_cents(raw_amount)
-            if raw_amount
-            else int(tx_amount_cents)
-        )
+        if raw_amount:
+            entered_cents = yuan_to_cents(raw_amount)
+        elif price_tax_mode == "exclusive":
+            # 留空表示发票完整匹配本笔流水；按价税合计反算不含税开票金额。
+            entered_cents = int(
+                (
+                    Decimal(int(tx_amount_cents))
+                    / (Decimal("1") + tax_rate)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
+        else:
+            entered_cents = int(tx_amount_cents)
     except Exception:
         return None, "none", "发票金额格式不正确"
-    if invoice_total_cents <= 0:
+    if entered_cents <= 0:
         return None, "none", "发票金额必须大于 0"
-    if invoice_total_cents > int(tx_amount_cents):
+    net_cents, tax_cents, total_cents = split_tax_amount(
+        entered_cents, tax_rate, price_tax_mode
+    )
+    if price_tax_mode == "inclusive" and total_cents > int(tx_amount_cents):
         return (
             None,
             "none",
             "本笔流水登记的发票金额不能大于流水金额；如一张发票对应多笔流水，请在发票台账登记后分别归集",
+        )
+    if price_tax_mode == "exclusive" and net_cents > int(tx_amount_cents):
+        return (
+            None,
+            "none",
+            "本笔流水登记的不含税开票金额不能大于流水金额；如一张发票对应多笔流水，请在发票台账登记后分别归集",
         )
     company = db.session.get(Company, company_id) if company_id else None
     if direction == "output":
@@ -158,9 +178,6 @@ def _parse_transaction_invoice_form(
         buyer_name = company.name if company else None
         buyer_tax_no = company.tax_no if company else None
         deductible = bool(request.form.get("invoice_deductible"))
-    net_cents, tax_cents, total_cents = split_gross_amount(
-        invoice_total_cents, tax_rate
-    )
     return (
         {
             "company_id": company_id,
@@ -174,6 +191,7 @@ def _parse_transaction_invoice_form(
             "buyer_name": buyer_name,
             "buyer_tax_no": buyer_tax_no,
             "description": (counterparty or "")[:512] or None,
+            "price_tax_mode": price_tax_mode,
             "amount_excl_tax_cents": net_cents,
             "tax_rate": tax_rate,
             "tax_amount_cents": tax_cents,
@@ -215,6 +233,9 @@ def _create_invoice_for_transaction(
         buyer_name=data["buyer_name"],
         buyer_tax_no=data["buyer_tax_no"],
         description=data["description"],
+        price_tax_mode=normalize_price_tax_mode(
+            data.get("price_tax_mode")
+        ),
         amount_excl_tax_cents=int(data["amount_excl_tax_cents"]),
         tax_rate=data["tax_rate"],
         tax_amount_cents=int(data["tax_amount_cents"]),
@@ -420,6 +441,23 @@ def transactions_new():
     )
 
     def _render_form():
+        company_id = active_company_id()
+        profile = (
+            tax_profile_for_company(int(company_id))
+            if company_id
+            else None
+        )
+        tax_rate_choices = list(INVOICE_TAX_RATE_CHOICES)
+        default_tax_rate = "0"
+        if profile is not None:
+            default_rate = normalize_tax_rate(
+                profile.default_vat_rate
+            )
+            default_tax_rate = str(default_rate.normalize())
+            if default_tax_rate not in {str(v) for v, _ in tax_rate_choices}:
+                tax_rate_choices.append(
+                    (default_tax_rate, f"{default_rate * 100:.2f}%")
+                )
         return render_template(
             "transaction_form.html",
             form=form,
@@ -427,7 +465,12 @@ def transactions_new():
             outsourcing_item=outsourcing_item,
             outsourcing_summary=outsourcing_summary,
             outsourcing_counterparty=CP_EXPENSE_OUTSOURCING,
-            invoice_tax_rates=INVOICE_TAX_RATE_CHOICES,
+            invoice_tax_rates=tax_rate_choices,
+            invoice_default_tax_rate=default_tax_rate,
+            invoice_price_tax_modes=INVOICE_PRICE_TAX_MODE_CHOICES,
+            invoice_default_price_tax_mode=normalize_price_tax_mode(
+                profile.default_price_tax_mode if profile else "inclusive"
+            ),
             invoice_types=[
                 (key, label) for key, label in INVOICE_TYPES.items()
             ],
