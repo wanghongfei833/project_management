@@ -805,6 +805,8 @@ class TransactionEditRequest(db.Model):
     new_counterparty = db.Column(db.String(256), nullable=True)
     new_recipient_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     new_note = db.Column(db.Text, nullable=True)
+    new_invoice_status = db.Column(db.String(24), nullable=True)
+    new_invoice_payload = db.Column(db.Text, nullable=True)
 
     created_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)

@@ -4771,6 +4771,129 @@ class TestMultiCompanyFinanceSuite:
         assert blank_invoice.tax_amount_cents == 13_000
         assert blank_invoice.total_cents == 113_000
 
+    def test_transaction_edit_can_add_invoice_after_approval(self, client):
+        seed = get_seed()
+        company = self._company(
+            "流水修改发票公司",
+            "修改发票",
+            taxpayer_type="general",
+            vat_rate="0.13",
+        )
+        project = self._project(
+            company.id, "流水修改发票项目", seed["users"]["admin"]
+        )
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "修改后补录发票",
+                "invoice_status": "pending",
+            },
+            follow_redirects=True,
+        )
+        tx = Transaction.query.filter_by(
+            project_id=project.id, type="income"
+        ).one()
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(tx)
+        assert tx.status == "active"
+        assert tx.invoice_status == "pending_output"
+
+        edit_page = client.get(f"/transactions/{tx.id}/edit")
+        assert edit_page.status_code == 200
+        edit_html = edit_page.get_data(as_text=True)
+        assert 'id="edit_invoice_status"' in edit_html
+        assert 'name="invoice_number"' in edit_html
+
+        response = client.post(
+            f"/transactions/{tx.id}/edit",
+            data={
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "settled": "y",
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "修改后补录发票",
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "EDIT-INV-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_price_tax_mode": "inclusive",
+                "invoice_tax_rate": "0.06",
+                "invoice_amount_yuan": "1060.00",
+                "invoice_files": (
+                    io.BytesIO(b"%PDF-1.4 edited invoice"),
+                    "edited-invoice.pdf",
+                ),
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        edit_req = TransactionEditRequest.query.filter_by(
+            transaction_id=tx.id, status="open"
+        ).one()
+        assert edit_req.new_invoice_status == "done"
+        assert edit_req.new_invoice_payload
+        # 审批前不生成发票，流水仍保持待开票。
+        assert Invoice.query.filter_by(
+            company_id=company.id, invoice_number="EDIT-INV-001"
+        ).first() is None
+        _db.session.refresh(tx)
+        assert tx.invoice_status == "pending_output"
+
+        approved = client.post(
+            f"/transactions/{tx.id}/edit-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        assert approved.status_code == 200
+        _db.session.refresh(tx)
+        invoice = Invoice.query.filter_by(
+            company_id=company.id, invoice_number="EDIT-INV-001"
+        ).one()
+        assert invoice.direction == "output"
+        assert invoice.amount_excl_tax_cents == 100_000
+        assert invoice.tax_amount_cents == 6_000
+        assert invoice.total_cents == 106_000
+        assert len(invoice.allocations) == 1
+        assert invoice.allocations[0].transaction_id == tx.id
+        assert len(invoice.attachments) == 1
+        assert invoice.attachments[0].filename == "edited-invoice.pdf"
+        assert tx.invoice_status == "done"
+
+        report = company_profit_report(
+            company, start_date=date(date.today().year, 1, 1)
+        )
+        assert report.revenue_ex_vat_cents == 100_000
+        assert report.output_tax_cents == 6_000
+
+        # 已关联发票的流水不再允许在流水中重复补票。
+        after_edit_page = client.get(f"/transactions/{tx.id}/edit")
+        after_html = after_edit_page.get_data(as_text=True)
+        assert "前往发票台账修改" in after_html
+        assert 'id="edit_invoice_status"' not in after_html
+
     def test_project_500k_uninvoiced_uses_tax_aware_estimate(self, client):
         seed = get_seed()
         company = self._company(

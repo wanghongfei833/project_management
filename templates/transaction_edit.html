@@ -116,6 +116,117 @@
           <label class="form-label">备注 <span id="note_required_hint" class="text-danger" style="display:none;">（必填）</span></label>
           {{ form.note(class="form-control", rows="3") }}
         </div>
+        {% if linked_invoice %}
+          <div class="col-12">
+            <div class="alert alert-light border mb-0">
+              <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                <div>
+                  <div class="fw-semibold">该流水已经关联发票</div>
+                  <div class="small text-muted mt-1">
+                    发票号码：{{ linked_invoice.invoice_number }}
+                    · {{ linked_invoice.invoice_type }}
+                    · 价税合计 ¥ {{ linked_invoice.total_cents|money }}
+                  </div>
+                </div>
+                <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.invoice_detail', invoice_id=linked_invoice.id) }}">
+                  前往发票台账修改
+                </a>
+              </div>
+            </div>
+          </div>
+        {% else %}
+          {% set inv_status = request.form.get('invoice_status', edit_invoice_status or 'none') %}
+          {% set inv_type = request.form.get('invoice_type', edit_invoice_type or 'digital_general') %}
+          {% set inv_rate = request.form.get('invoice_tax_rate', edit_invoice_tax_rate or '0') %}
+          {% set inv_mode = request.form.get('invoice_price_tax_mode', edit_invoice_price_tax_mode or 'inclusive') %}
+          <div class="col-12" id="edit_invoice_section">
+            <div class="border rounded-3 p-3 bg-light-subtle">
+              <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
+                <div class="fw-semibold"><i class="bi bi-receipt-cutoff me-1"></i>发票信息</div>
+                <div class="small text-muted">发票修改会随本次流水修改申请审批后生效。</div>
+              </div>
+              <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                  <label class="form-label small mb-1">发票状态</label>
+                  <select name="invoice_status" id="edit_invoice_status" class="form-select form-select-sm">
+                    <option value="none" data-income="无需开票" data-expense="无需发票" {% if inv_status == 'none' %}selected{% endif %}>无需发票</option>
+                    <option value="pending" data-income="未开票，待开具" data-expense="未收票，待取得" {% if inv_status == 'pending' %}selected{% endif %}>待开票 / 待收票</option>
+                    <option value="done" data-income="已开票，登记发票" data-expense="已收票，登记发票" {% if inv_status == 'done' %}selected{% endif %}>已开票 / 已收票</option>
+                  </select>
+                </div>
+                <div class="col-md-8 small text-muted">
+                  可在这里后补发票信息；如果该流水已经关联发票，请通过发票台账修改或红冲。
+                </div>
+              </div>
+
+              <div id="edit_invoice_details" class="row g-2 mt-2 {% if inv_status != 'done' %}d-none{% endif %}">
+                <div class="col-md-3">
+                  <label class="form-label small mb-1">发票类型</label>
+                  <select name="invoice_type" class="form-select form-select-sm">
+                    {% for value, label in invoice_types %}
+                      <option value="{{ value }}" {% if inv_type == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-md-3">
+                  <label class="form-label small mb-1">发票号码</label>
+                  <input type="text" name="invoice_number" id="edit_invoice_number" class="form-control form-control-sm"
+                         value="{{ request.form.get('invoice_number', '') }}" placeholder="数电票 20 位号码">
+                </div>
+                <div class="col-md-3">
+                  <label class="form-label small mb-1">发票代码（可选）</label>
+                  <input type="text" name="invoice_code" class="form-control form-control-sm"
+                         value="{{ request.form.get('invoice_code', '') }}" placeholder="数电票通常为空">
+                </div>
+                <div class="col-md-3">
+                  <label class="form-label small mb-1">开票日期</label>
+                  <input type="date" name="invoice_date" class="form-control form-control-sm"
+                         value="{{ request.form.get('invoice_date', today.isoformat()) }}">
+                </div>
+                <div class="col-md-2">
+                  <label class="form-label small mb-1">税率</label>
+                  <select name="invoice_tax_rate" id="edit_invoice_tax_rate" class="form-select form-select-sm">
+                    {% for value, label in invoice_tax_rates %}
+                      <option value="{{ value }}" {% if inv_rate|string == value|string %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-md-2">
+                  <label class="form-label small mb-1">金额口径</label>
+                  <select name="invoice_price_tax_mode" id="edit_invoice_price_tax_mode" class="form-select form-select-sm">
+                    {% for value, label in invoice_price_tax_modes %}
+                      <option value="{{ value }}" {% if inv_mode == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-md-3">
+                  <label class="form-label small mb-1">开票金额（元）</label>
+                  <input type="text" name="invoice_amount_yuan" id="edit_invoice_amount" class="form-control form-control-sm"
+                         value="{{ request.form.get('invoice_amount_yuan', '') }}" placeholder="留空则完整匹配本笔流水金额">
+                </div>
+                <div class="col-md-5" id="edit_invoice_deductible_wrap">
+                  <label class="form-label small mb-1">进项抵扣</label>
+                  <div class="form-check mt-1">
+                    <input class="form-check-input" type="checkbox" name="invoice_deductible" id="edit_invoice_deductible" value="1"
+                           {% if request.form.get('invoice_deductible') or (request.method == 'GET' and active_company and active_company.taxpayer_type == 'general' and transaction.type == 'expense') %}checked{% endif %}>
+                    <label class="form-check-label small" for="edit_invoice_deductible">该进项发票可抵扣（仅一般纳税人支出）</label>
+                  </div>
+                </div>
+                <div class="col-12">
+                  <div class="alert alert-light border py-2 mb-0 small" id="edit_invoice_preview">
+                    填写金额和税率后，将自动显示未税金额、税额及价税合计。
+                  </div>
+                </div>
+                <div class="col-12">
+                  <label class="form-label small mb-1">发票原件</label>
+                  <input type="file" name="invoice_files" class="form-control form-control-sm" multiple
+                         accept=".pdf,.ofd,.xml,.jpg,.jpeg,.png,.gif,.webp,.bmp">
+                  <div class="form-text">支持 PDF、OFD、XML、图片；审批通过后才正式登记发票。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        {% endif %}
         <div class="col-12">
     {% from "_upload.html" import upload_field %}
     <label class="form-label">追加凭证（可选）</label>
@@ -140,6 +251,15 @@
   var nh = document.getElementById('note_required_hint');
   var ch = document.getElementById('cp_hint');
   var fundLabel = document.getElementById('fund_account_label');
+  var editInvoiceStatusEl = document.getElementById('edit_invoice_status');
+  var editInvoiceDetails = document.getElementById('edit_invoice_details');
+  var editInvoiceNumberEl = document.getElementById('edit_invoice_number');
+  var editInvoiceDeductibleWrap = document.getElementById('edit_invoice_deductible_wrap');
+  var editInvoiceDeductibleEl = document.getElementById('edit_invoice_deductible');
+  var editInvoiceRateEl = document.getElementById('edit_invoice_tax_rate');
+  var editInvoiceModeEl = document.getElementById('edit_invoice_price_tax_mode');
+  var editInvoiceAmountEl = document.getElementById('edit_invoice_amount');
+  var editInvoicePreviewEl = document.getElementById('edit_invoice_preview');
 
   var incomeKeys = ['业主[甲方]', '其他（收入）'];
   var expenseKeys = ['项目人员', '报销款', '中介费', '供应商', '业主退款', '其他'];
@@ -186,6 +306,45 @@
   if (fundLabel && typeEl) {
     fundLabel.textContent = typeEl.value === 'expense' ? '付款账户' : '到账账户';
   }
+
+  function syncEditInvoiceSection() {
+    if (!editInvoiceStatusEl || !editInvoiceDetails) return;
+    var txType = typeEl ? typeEl.value : 'expense';
+    Array.prototype.forEach.call(editInvoiceStatusEl.options, function(option) {
+      option.textContent = option.getAttribute(txType === 'income' ? 'data-income' : 'data-expense');
+    });
+    var showDetails = editInvoiceStatusEl.value === 'done';
+    editInvoiceDetails.classList.toggle('d-none', !showDetails);
+    if (editInvoiceNumberEl) editInvoiceNumberEl.required = showDetails;
+    if (editInvoiceDeductibleWrap) {
+      editInvoiceDeductibleWrap.classList.toggle('d-none', txType !== 'expense');
+    }
+    if (editInvoiceDeductibleEl && txType !== 'expense') {
+      editInvoiceDeductibleEl.checked = false;
+    }
+    syncEditInvoicePreview();
+  }
+
+  function syncEditInvoicePreview() {
+    if (!editInvoicePreviewEl) return;
+    var entered = Number(String((editInvoiceAmountEl && editInvoiceAmountEl.value) || '').replace(/,/g, ''));
+    if (!editInvoiceAmountEl || !editInvoiceAmountEl.value || entered <= 0) {
+      editInvoicePreviewEl.textContent = '填写金额和税率后，将自动显示未税金额、税额及价税合计。';
+      return;
+    }
+    var rate = Number((editInvoiceRateEl && editInvoiceRateEl.value) || 0);
+    var mode = editInvoiceModeEl ? editInvoiceModeEl.value : 'inclusive';
+    var net = mode === 'exclusive' ? entered : entered / (1 + rate);
+    var tax = mode === 'exclusive' ? entered * rate : entered - net;
+    editInvoicePreviewEl.textContent = '未税金额 ¥' + net.toFixed(2) + '，税额 ¥' + tax.toFixed(2) + '，价税合计 ¥' + (net + tax).toFixed(2) + '。';
+  }
+
+  if (typeEl) typeEl.addEventListener('change', syncEditInvoiceSection);
+  if (editInvoiceStatusEl) editInvoiceStatusEl.addEventListener('change', syncEditInvoiceSection);
+  if (editInvoiceAmountEl) editInvoiceAmountEl.addEventListener('input', syncEditInvoicePreview);
+  if (editInvoiceRateEl) editInvoiceRateEl.addEventListener('change', syncEditInvoicePreview);
+  if (editInvoiceModeEl) editInvoiceModeEl.addEventListener('change', syncEditInvoicePreview);
+  syncEditInvoiceSection();
 })();
 </script>
 {% endblock %}

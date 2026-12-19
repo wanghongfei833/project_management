@@ -2224,6 +2224,23 @@ def _migration_0016_transaction_vat_payment_flag() -> None:
     db.session.commit()
 
 
+def _migration_0017_transaction_edit_invoice() -> None:
+    """流水修改申请携带发票变更。"""
+    if _table_exists("transaction_edit_requests"):
+        for column, definition in (
+            ("new_invoice_status", "VARCHAR(24)"),
+            ("new_invoice_payload", "TEXT"),
+        ):
+            if not _column_exists("transaction_edit_requests", column):
+                db.session.execute(
+                    text(
+                        f"ALTER TABLE transaction_edit_requests "
+                        f"ADD COLUMN {column} {definition}"
+                    )
+                )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2272,6 +2289,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0016",
         "流水增值税缴纳标记",
         _migration_0016_transaction_vat_payment_flag,
+    ),
+    (
+        "0017",
+        "流水修改申请携带发票变更",
+        _migration_0017_transaction_edit_invoice,
     ),
 ]
 

@@ -95,3 +95,14 @@ def tax_payment_voucher_relpath(
         f"companies/{int(company_id)}/tax/"
         f"p{int(payment_id)}_{d}{suffix}"
     )
+
+
+def pending_invoice_edit_relpath(
+    company_id: int, request_id: int, digest_hex: str, display_name: str
+) -> str:
+    suffix = attachment_disk_suffix(display_name)
+    d = digest_hex[:16]
+    return (
+        f"companies/{int(company_id)}/pending-invoice-edits/"
+        f"e{int(request_id)}_{d}{suffix}"
+    )

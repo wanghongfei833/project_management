@@ -1,6 +1,7 @@
 """transactions.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
 from ._common import *  # noqa: F401,F403
 from decimal import Decimal, ROUND_HALF_UP
+import shutil
 
 from ..services.payments import (
     PAYMENT_APPROVED,
@@ -54,6 +55,7 @@ def _execute_transaction_edit_request(
     if tx.type != TransactionType.EXPENSE.value:
         tx.is_vat_payment = False
     _sync_paid_amount_after_edit(tx)
+    _apply_invoice_change_from_edit_request(tx, req, actor_id)
     req.status = "executed"
     req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
     req.executed_by_user_id = int(actor_id)
@@ -264,6 +266,221 @@ def _create_invoice_for_transaction(
         created_by_user_id=int(current_user.id),
     )
     return invoice, attached
+
+
+def _invoice_request_payload(invoice_data: dict, files: list[dict]) -> dict:
+    return {
+        "company_id": int(invoice_data["company_id"]),
+        "direction": invoice_data["direction"],
+        "invoice_type": invoice_data["invoice_type"],
+        "invoice_code": invoice_data["invoice_code"],
+        "invoice_number": invoice_data["invoice_number"],
+        "issue_date": invoice_data["issue_date"].isoformat(),
+        "seller_name": invoice_data["seller_name"],
+        "seller_tax_no": invoice_data["seller_tax_no"],
+        "buyer_name": invoice_data["buyer_name"],
+        "buyer_tax_no": invoice_data["buyer_tax_no"],
+        "description": invoice_data["description"],
+        "price_tax_mode": invoice_data["price_tax_mode"],
+        "amount_excl_tax_cents": int(
+            invoice_data["amount_excl_tax_cents"]
+        ),
+        "tax_rate": str(invoice_data["tax_rate"]),
+        "tax_amount_cents": int(invoice_data["tax_amount_cents"]),
+        "total_cents": int(invoice_data["total_cents"]),
+        "is_deductible": bool(invoice_data["is_deductible"]),
+        "files": list(files),
+    }
+
+
+def _save_pending_invoice_files(
+    req: TransactionEditRequest, company_id: int
+) -> tuple[list[dict] | None, str | None]:
+    files = [
+        upload
+        for upload in request.files.getlist("invoice_files")
+        if upload and getattr(upload, "filename", "")
+    ]
+    if len(files) > 10:
+        return None, "一张发票最多保留 10 个附件"
+    upload_root = current_app.config["UPLOAD_FOLDER"]
+    saved: list[dict] = []
+    for upload in files:
+        display_name = attachment_display_name(upload.filename)
+        try:
+            attachment_disk_suffix(display_name)
+        except ValueError as exc:
+            _cleanup_pending_invoice_files(saved, upload_root)
+            return None, str(exc)
+        upload.stream.seek(0)
+        digest = sha256_file(upload.stream)
+        upload.stream.seek(0)
+        rel = pending_invoice_edit_relpath(
+            int(company_id),
+            int(req.id),
+            digest,
+            display_name,
+        )
+        abs_path = safe_join_upload(upload_root, rel)
+        Path(abs_path).parent.mkdir(parents=True, exist_ok=True)
+        upload.save(abs_path)
+        saved.append(
+            {
+                "filename": display_name,
+                "stored_path": rel,
+                "sha256": digest,
+            }
+        )
+    return saved, None
+
+
+def _cleanup_pending_invoice_files(
+    files: list[dict] | None, upload_root: str | None = None
+) -> None:
+    root = upload_root or current_app.config["UPLOAD_FOLDER"]
+    for item in files or []:
+        try:
+            Path(
+                safe_join_upload(root, item["stored_path"])
+            ).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _move_pending_invoice_files(
+    invoice: Invoice,
+    files: list[dict],
+    uploaded_by_user_id: int | None,
+) -> None:
+    upload_root = current_app.config["UPLOAD_FOLDER"]
+    for item in files or []:
+        temp_abs = Path(
+            safe_join_upload(upload_root, item["stored_path"])
+        )
+        if not temp_abs.exists():
+            continue
+        final_rel = invoice_attachment_relpath(
+            int(invoice.company_id),
+            int(invoice.id),
+            item["sha256"],
+            item["filename"],
+        )
+        final_abs = Path(safe_join_upload(upload_root, final_rel))
+        final_abs.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(temp_abs), str(final_abs))
+        db.session.add(
+            InvoiceAttachment(
+                invoice_id=int(invoice.id),
+                filename=item["filename"],
+                stored_path=final_rel,
+                sha256=item["sha256"],
+                uploaded_by_user_id=uploaded_by_user_id,
+            )
+        )
+
+
+def _apply_invoice_change_from_edit_request(
+    tx: Transaction,
+    req: TransactionEditRequest,
+    actor_id: int,
+) -> None:
+    status = (req.new_invoice_status or "").strip()
+    if not status:
+        return
+    if status != "done":
+        tx.invoice_status = status
+        return
+    try:
+        payload = json.loads(req.new_invoice_payload or "{}")
+    except Exception:
+        tx.invoice_status = (
+            "pending_input"
+            if tx.type == TransactionType.EXPENSE.value
+            else "pending_output"
+        )
+        return
+    if InvoiceAllocation.query.filter_by(transaction_id=tx.id).first():
+        return
+    company_id = int(payload.get("company_id") or tx.company_id or 0)
+    direction = payload.get("direction") or (
+        "input"
+        if tx.type == TransactionType.EXPENSE.value
+        else "output"
+    )
+    if company_id and find_duplicate_invoice(
+        company_id,
+        direction,
+        payload.get("invoice_code"),
+        payload.get("invoice_number") or "",
+    ):
+        tx.invoice_status = (
+            "pending_input" if direction == "input" else "pending_output"
+        )
+        _cleanup_pending_invoice_files(payload.get("files"))
+        return
+    try:
+        issue_date = date.fromisoformat(payload["issue_date"])
+    except Exception:
+        issue_date = tx.occur_date
+    project = db.session.get(Project, int(req.project_id))
+    if project is None or not company_id:
+        tx.invoice_status = (
+            "pending_input" if direction == "input" else "pending_output"
+        )
+        _cleanup_pending_invoice_files(payload.get("files"))
+        return
+    outsourcing_link = ProjectOutsourcingPayment.query.filter_by(
+        transaction_id=int(tx.id)
+    ).first()
+    invoice = Invoice(
+        company_id=company_id,
+        project_id=int(project.id),
+        outsourcing_item_id=(
+            int(outsourcing_link.outsourcing_id)
+            if outsourcing_link is not None and direction == "input"
+            else None
+        ),
+        direction=direction,
+        invoice_type=payload.get("invoice_type") or "other",
+        invoice_code=payload.get("invoice_code"),
+        invoice_number=payload["invoice_number"],
+        issue_date=issue_date,
+        seller_name=payload.get("seller_name"),
+        seller_tax_no=payload.get("seller_tax_no"),
+        buyer_name=payload.get("buyer_name"),
+        buyer_tax_no=payload.get("buyer_tax_no"),
+        description=payload.get("description"),
+        price_tax_mode=normalize_price_tax_mode(
+            payload.get("price_tax_mode")
+        ),
+        amount_excl_tax_cents=int(
+            payload.get("amount_excl_tax_cents") or 0
+        ),
+        tax_rate=normalize_tax_rate(payload.get("tax_rate") or 0),
+        tax_amount_cents=int(payload.get("tax_amount_cents") or 0),
+        total_cents=int(payload.get("total_cents") or 0),
+        is_deductible=bool(payload.get("is_deductible")),
+        status="pending",
+        is_red=False,
+        created_by_user_id=int(req.created_by_user_id or actor_id),
+    )
+    db.session.add(invoice)
+    db.session.flush()
+    _move_pending_invoice_files(
+        invoice,
+        payload.get("files") or [],
+        int(req.created_by_user_id or actor_id),
+    )
+    create_invoice_allocation(
+        invoice,
+        total_cents=int(invoice.total_cents or 0),
+        transaction=tx,
+        project_id=int(project.id),
+        outsourcing_item_id=invoice.outsourcing_item_id,
+        note="通过流水修改审批补录发票",
+        created_by_user_id=int(req.created_by_user_id or actor_id),
+    )
+    tx.invoice_status = "done"
 
 
 
@@ -712,6 +929,19 @@ def transactions_edit(transaction_id: int):
     outsourcing_link = ProjectOutsourcingPayment.query.filter_by(
         transaction_id=int(tx.id)
     ).first()
+    linked_invoice = (
+        db.session.query(Invoice)
+        .join(
+            InvoiceAllocation,
+            InvoiceAllocation.invoice_id == Invoice.id,
+        )
+        .filter(
+            InvoiceAllocation.transaction_id == int(tx.id),
+            ~Invoice.status.in_(["cancelled", "rejected"]),
+        )
+        .order_by(Invoice.id.desc())
+        .first()
+    )
     # 设置对方选项（含当前值，保证旧数据可编辑）
     _set_counterparty_choices(form, int(tx.project_id))
     old_cp = tx.counterparty or ""
@@ -733,6 +963,54 @@ def transactions_edit(transaction_id: int):
         form.recipient_user_id.data = tx.recipient_user_id or 0
         form.note.data = tx.note or ""
 
+    def _render_edit_form():
+        company_id = (
+            int(p.company_id) if p.company_id else active_company_id()
+        )
+        profile = (
+            tax_profile_for_company(int(company_id))
+            if company_id
+            else None
+        )
+        default_rate = normalize_tax_rate(
+            profile.default_vat_rate if profile else 0
+        )
+        invoice_tax_rates = list(INVOICE_TAX_RATE_CHOICES)
+        default_rate_text = str(default_rate.normalize())
+        if default_rate_text not in {
+            str(value) for value, _ in invoice_tax_rates
+        }:
+            invoice_tax_rates.append(
+                (default_rate_text, f"{default_rate * 100:.2f}%")
+            )
+        return render_template(
+            "transaction_edit.html",
+            form=form,
+            transaction=tx,
+            project=p,
+            is_admin=is_admin(),
+            outsourcing_link=outsourcing_link,
+            linked_invoice=linked_invoice,
+            invoice_types=[
+                (key, label) for key, label in INVOICE_TYPES.items()
+            ],
+            invoice_tax_rates=invoice_tax_rates,
+            invoice_price_tax_modes=INVOICE_PRICE_TAX_MODE_CHOICES,
+            edit_invoice_status=(
+                "pending"
+                if (tx.invoice_status or "").startswith("pending_")
+                else "none"
+            ),
+            edit_invoice_type="digital_general",
+            edit_invoice_tax_rate=default_rate_text,
+            edit_invoice_price_tax_mode=normalize_price_tax_mode(
+                profile.default_price_tax_mode
+                if profile
+                else "inclusive"
+            ),
+            today=date.today(),
+        )
+
     if form.validate_on_submit():
         if (
             outsourcing_link is not None
@@ -742,25 +1020,42 @@ def transactions_edit(transaction_id: int):
                 "该流水已归集到外包项，不能修改为收入；如不再属于外包款，请先到外包账务中解除关联",
                 "danger",
             )
-            return render_template(
-                "transaction_edit.html",
-                form=form,
-                transaction=tx,
-                project=p,
-                is_admin=is_admin(),
-                outsourcing_link=outsourcing_link,
+            return _render_edit_form()
+        if linked_invoice is not None and form.type.data != tx.type:
+            flash(
+                "该流水已关联发票，不能直接修改收入/支出类型；"
+                "请先在发票台账解除关联",
+                "danger",
             )
+            return _render_edit_form()
         # 保护分红流水标记：编辑时自动保留 [DIVIDEND] 前缀
         raw_note = form.note.data or None
         if raw_note and (tx.note or "").startswith("[DIVIDEND]") and not raw_note.startswith("[DIVIDEND]"):
             raw_note = f"[DIVIDEND] {raw_note}"
         recipient_uid = int(form.recipient_user_id.data or 0)
+        new_amount_cents = yuan_to_cents(form.amount_yuan.data)
+        new_invoice_status = None
+        new_invoice_data = None
+        if linked_invoice is None and "invoice_status" in request.form:
+            (
+                new_invoice_data,
+                new_invoice_status,
+                invoice_error,
+            ) = _parse_transaction_invoice_form(
+                project=p,
+                tx_type=form.type.data,
+                tx_amount_cents=int(new_amount_cents),
+                counterparty=form.counterparty.data or None,
+            )
+            if invoice_error:
+                flash(invoice_error, "danger")
+                return _render_edit_form()
         req = TransactionEditRequest(
             transaction_id=tx.id,
             project_id=int(tx.project_id),
             status="open",
             new_type=form.type.data,
-            new_amount_cents=yuan_to_cents(form.amount_yuan.data),
+            new_amount_cents=int(new_amount_cents),
             new_occur_date=form.occur_date.data,
             new_settled=bool(form.settled.data),
             new_fund_account=form.fund_account.data,
@@ -771,10 +1066,32 @@ def transactions_edit(transaction_id: int):
                 else None
             ),
             new_note=raw_note,
+            new_invoice_status=new_invoice_status,
             created_by_user_id=current_user.id,
         )
         db.session.add(req)
         db.session.flush()
+        if new_invoice_status == "done" and new_invoice_data is not None:
+            company_id = int(
+                new_invoice_data.get("company_id")
+                or p.company_id
+                or active_company_id()
+                or 0
+            )
+            pending_files, file_error = _save_pending_invoice_files(
+                req, company_id
+            )
+            if file_error:
+                db.session.rollback()
+                flash(file_error, "danger")
+                return _render_edit_form()
+            req.new_invoice_payload = json.dumps(
+                _invoice_request_payload(
+                    new_invoice_data, pending_files or []
+                ),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         ensure_request_voters(APPROVAL_TX_EDIT, req)
         removed = _apply_transaction_attachment_deletes(
             tx, request.form.getlist("delete_attachment_ids")
@@ -785,6 +1102,11 @@ def transactions_edit(transaction_id: int):
             int(tx.project_id),
             "transaction.edit_request",
             f"发起流水 #{tx.id} 修改申请 → {ntyp} ¥{format_cents(int(req.new_amount_cents))}，{req.new_occur_date}"
+            + (
+                "；补录发票"
+                if req.new_invoice_status == "done"
+                else ("；修改发票状态" if req.new_invoice_status else "")
+            )
             + (f"；追加凭证 {added} 个" if added else "")
             + (f"；移除凭证 {removed} 个" if removed else ""),
             detail=f"request_id={req.id}",
@@ -799,15 +1121,7 @@ def transactions_edit(transaction_id: int):
         flash(msg, "success")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    p = db.session.get(Project, int(tx.project_id))
-    return render_template(
-        "transaction_edit.html",
-        form=form,
-        transaction=tx,
-        project=p,
-        is_admin=is_admin(),
-        outsourcing_link=outsourcing_link,
-    )
+    return _render_edit_form()
 
 
 @bp.post("/transactions/<int:transaction_id>/edit-approve")
@@ -906,6 +1220,12 @@ def transactions_edit_cancel(transaction_id: int):
         flash("无权限取消该申请", "danger")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
+    if req.new_invoice_payload:
+        try:
+            payload = json.loads(req.new_invoice_payload)
+            _cleanup_pending_invoice_files(payload.get("files"))
+        except Exception:
+            pass
     req.status = "cancelled"
     _log_project_activity(
         int(tx.project_id),

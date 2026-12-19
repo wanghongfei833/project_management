@@ -134,6 +134,8 @@ from ..models import (
 from ..upload_paths import (
     attachment_disk_suffix,
     attachment_display_name,
+    invoice_attachment_relpath,
+    pending_invoice_edit_relpath,
     project_update_attachment_relpath,
     tax_payment_voucher_relpath,
     transaction_attachment_relpath,
