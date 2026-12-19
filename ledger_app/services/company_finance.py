@@ -30,6 +30,37 @@ def _round_money(value) -> int:
     return int(Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _effective_surtax_rate(
+    company: Company,
+    default_rate: Decimal,
+    *,
+    on_date: date | None = None,
+) -> Decimal:
+    query = Transaction.query.filter(
+        _transaction_company_filter(company),
+        Transaction.is_vat_payment.is_(True),
+        Transaction.status == "active",
+        Transaction.is_void.is_(False),
+        Transaction.settled.is_(True),
+        Transaction.payment_status == "closed",
+        Transaction.vat_paid_cents > 0,
+        Transaction.inferred_surtax_rate.isnot(None),
+    )
+    if on_date is not None:
+        query = query.filter(Transaction.occur_date <= on_date)
+    latest = (
+        query
+        .order_by(
+            Transaction.occur_date.desc(),
+            Transaction.id.desc(),
+        )
+        .first()
+    )
+    if latest is not None:
+        return Decimal(latest.inferred_surtax_rate or 0)
+    return default_rate
+
+
 @dataclass(frozen=True)
 class ProjectProfitRow:
     project: Project
@@ -289,6 +320,11 @@ def project_profit_row(
     profile = tax_profile_for_company(
         int(company.id), on_date=profile_date
     )
+    surtax_rate = _effective_surtax_rate(
+        company,
+        Decimal(profile.surtax_rate or 0),
+        on_date=profile_date,
+    )
     query = Transaction.query.filter(
         Transaction.project_id == int(project.id),
         Transaction.status == "active",
@@ -309,7 +345,7 @@ def project_profit_row(
         transactions,
         tax_by_tx,
         taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
-        surtax_rate=Decimal(profile.surtax_rate or 0),
+        surtax_rate=surtax_rate,
         default_vat_rate=Decimal(profile.default_vat_rate or 0),
         dividend_tax_rate=Decimal(profile.dividend_tax_rate or 0),
         input_vat_deductible=bool(
@@ -332,7 +368,11 @@ def company_profit_report(
         int(company.id), on_date=end_date
     )
     taxpayer_type = profile.taxpayer_type or company.taxpayer_type
-    surtax_rate = Decimal(profile.surtax_rate or 0)
+    surtax_rate = _effective_surtax_rate(
+        company,
+        Decimal(profile.surtax_rate or 0),
+        on_date=end_date,
+    )
     default_vat_rate = Decimal(profile.default_vat_rate or 0)
     cit_rate = Decimal(profile.corporate_income_tax_rate or 0)
     reserve_rate = Decimal(profile.statutory_reserve_rate or 0)

@@ -339,7 +339,12 @@
             <tr>
               <td>{{ tx.occur_date }}</td>
               <td>{{ tx.project.name if tx.project else '—' }}</td>
-              <td class="text-end fw-semibold">¥ {{ (tx.paid_amount_cents if tx.paid_amount_cents is not none else tx.amount_cents)|money }}</td>
+              <td class="text-end">
+                <div class="fw-semibold">¥ {{ (tx.paid_amount_cents if tx.paid_amount_cents is not none else tx.amount_cents)|money }}</div>
+                {% if tx.vat_paid_cents is not none %}
+                  <div class="small text-muted">增值税 ¥ {{ tx.vat_paid_cents|money }} · 附加税 ¥ {{ (tx.surtax_paid_cents or 0)|money }}</div>
+                {% endif %}
+              </td>
               <td>{{ fund_account_labels.get(tx.fund_account, tx.fund_account) }}</td>
               <td>
                 {% for attachment in tx.attachments %}

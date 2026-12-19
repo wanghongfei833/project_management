@@ -1192,6 +1192,7 @@
                     {% endif %}
                   </div>
                   {% if t.is_vat_payment %}
+                    {% set tx_vat_links = vat_links_by_tx.get(t.id, []) %}
                     <div class="mt-1">
                       {% if t.payment_status == 'closed' and t.settled %}
                         <span class="project-badge green">增值税已确认</span>
@@ -1201,6 +1202,20 @@
                         <span class="project-badge gray">增值税待付款</span>
                       {% endif %}
                     </div>
+                    {% if t.vat_paid_cents is not none %}
+                      <div class="small text-muted mt-1">
+                        增值税 ¥ {{ t.vat_paid_cents|money }}
+                        · 城建/附加税 ¥ {{ (t.surtax_paid_cents or 0)|money }}
+                      </div>
+                    {% endif %}
+                    {% if tx_vat_links %}
+                      <div class="small text-muted mt-1">
+                        关联收入
+                        {% for link in tx_vat_links %}
+                          #{{ link.income_transaction_id }}（¥ {{ link.income_gross_cents|money }}）{% if not loop.last %}、{% endif %}
+                        {% endfor %}
+                      </div>
+                    {% endif %}
                   {% endif %}
                 </td>
                 <td>{{ t.created_by.username if t.created_by else '—' }}</td>

@@ -33,9 +33,10 @@
     </div>
   {% endif %}
 
-  <form method="post" enctype="multipart/form-data" class="card">
+  <form method="post" enctype="multipart/form-data" class="card" id="transactionForm">
     <div class="card-body">
       {{ form.hidden_tag() }}
+      <input type="hidden" name="confirm_uninvoiced" id="confirm_uninvoiced" value="0">
       <div class="row g-3">
         {% if outsourcing_item %}
           <input type="hidden" name="type" value="expense">
@@ -60,8 +61,8 @@
           </div>
         {% endif %}
         <div class="col-md-4">
-          <label class="form-label">金额（元）</label>
-          {{ form.amount_yuan(class="form-control") }}
+          <label class="form-label" id="tx_amount_label">金额（元）</label>
+          {{ form.amount_yuan(class="form-control", id="tx_amount") }}
         </div>
         <div class="col-md-4">
           <label class="form-label">发生日期</label>
@@ -88,23 +89,81 @@
         </div>
         {% if not outsourcing_item %}
           <div class="col-12 d-none" id="vat_payment_wrap" data-allowed-projects='{{ vat_payment_allowed_project_ids|tojson }}'>
-            <div class="alert alert-light border py-2 mb-0">
-              <div class="form-check">
-                {{ form.is_vat_payment(class="form-check-input", id="is_vat_payment", disabled=not can_mark_vat_payment) }}
-                <label class="form-check-label fw-semibold" for="is_vat_payment">
-                  这笔支出是增值税缴纳
-                </label>
+            <input type="hidden" name="is_vat_payment" id="is_vat_payment" value="{{ '1' if is_vat_payment_initial else '0' }}">
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+              <div class="btn-group btn-group-sm" role="group" aria-label="支出类型">
+                <button class="btn btn-primary active" type="button" id="expense_tab_normal">常规支出</button>
+                <button class="btn btn-outline-primary" type="button" id="expense_tab_vat">增值税缴款</button>
               </div>
-              <div class="form-text mb-0">
-                付款完成并补齐完税凭证后，自动冲减项目增值税预留；不会重复扣减项目营业利润。
-                仅项目负责人、公司财务或管理员可以勾选。
+              <span class="small text-muted">增值税缴款仅财务、管理员或项目负责人可以录入，所有项目成员可查看。</span>
+            </div>
+          </div>
+        {% endif %}
+        {% if not outsourcing_item %}
+          <div class="col-12 d-none" id="vat_payment_panel">
+            <div class="alert alert-light border py-2 mb-0">
+              <div class="fw-semibold mb-1">关联本次缴税对应的已开票收入</div>
+              <div class="small text-muted mb-2">
+                只允许选择已关联发票并填写税率的收入流水。没有发票/税率的收入请先点击“补充发票信息（发起修改申请）”，审批通过后再选择。
+              </div>
+              {% set selected_vat_ids = request.form.getlist('vat_income_ids') %}
+              <div id="vat_income_options" class="d-grid gap-2 mb-3">
+                {% for item in vat_income_options %}
+                  <div class="border rounded p-2 vat-income-option {% if not item.eligible %}bg-light text-muted{% endif %}"
+                       data-project-id="{{ item.project_id }}"
+                       data-gross-cents="{{ item.amount_cents }}"
+                       data-output-vat-cents="{{ item.output_vat_cents }}">
+                    <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+                      <div>
+                        <div class="fw-semibold">
+                          {% if item.eligible %}
+                            <input class="form-check-input me-1" type="checkbox" name="vat_income_ids" value="{{ item.id }}"
+                                   {% if (item.id|string) in selected_vat_ids %}checked{% endif %}>
+                          {% endif %}
+                          收入 #{{ item.id }} · {{ item.occur_date }} · ¥ {{ item.amount_cents|money }}
+                        </div>
+                        <div class="small">
+                          {{ item.counterparty or '无对方' }}{% if item.note %} · {{ item.note }}{% endif %}
+                        </div>
+                      </div>
+                      <div class="text-end small">
+                        {% if item.eligible %}
+                          <div>销项税额：<strong>¥ {{ item.output_vat_cents|money }}</strong></div>
+                          <div>发票：{{ item.invoice_numbers|join('、') }} · {{ item.rate_labels|join(' / ') }}</div>
+                        {% else %}
+                          <div class="text-danger">{{ item.reason }}</div>
+                          {% if not item.linked %}
+                            <a href="{{ url_for('main.transactions_edit', transaction_id=item.id) }}">补充发票信息（发起修改申请）</a>
+                          {% endif %}
+                        {% endif %}
+                      </div>
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+              <div id="vat_income_empty" class="alert alert-warning py-2 small d-none">
+                当前项目没有可关联的已开票收入。请先为收入填写发票和税率。
+              </div>
+              <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                  <label class="form-label small mb-1">其中实缴增值税（可选）</label>
+                  <input type="text" name="vat_paid_yuan" id="vat_paid_yuan" class="form-control form-control-sm"
+                         value="{{ request.form.get('vat_paid_yuan', '') }}"
+                         placeholder="留空则等于所选收入销项税">
+                  <div class="form-text">一般纳税人有进项抵扣时请填写实际增值税；小规模可留空。</div>
+                </div>
+                <div class="col-md-8">
+                  <div class="alert alert-light border py-2 mb-0 small" id="vat_payment_preview">
+                    请选择已开票收入，并填写上方“实缴税费总额”。
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         {% endif %}
         {% if outsourcing_item %}
           <input type="hidden" name="counterparty" value="{{ outsourcing_counterparty }}">
-          <div class="col-md-6">
+          <div class="col-md-6" id="counterparty_wrap">
             <label class="form-label">对方</label>
             <div class="form-control-plaintext fw-semibold">外包款 · {{ outsourcing_item.vendor_name }}</div>
           </div>
@@ -232,6 +291,28 @@
       </div>
     </div>
   </form>
+
+  <div class="modal fade" id="uninvoicedIncomeModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-exclamation-circle text-warning me-1"></i>收入未填写发票</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-2">当前收入还没有填写发票信息。</p>
+          <div class="alert alert-light border small mb-0">
+            继续保存后，这笔收入会标记为<strong>待开票收入</strong>，系统会按公司默认税率暂估税费；
+            后续补录发票和税率后会自动修正。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">返回填写发票</button>
+          <button type="button" class="btn btn-primary" id="confirmUninvoicedBtn">继续保存为待开票收入</button>
+        </div>
+      </div>
+    </div>
+  </div>
 {% endblock %}
 
 {% block scripts %}
@@ -243,6 +324,7 @@
   var rw = document.getElementById('recipient_wrap');
   var nh = document.getElementById('note_required_hint');
   var ch = document.getElementById('cp_hint');
+  var counterpartyWrap = document.getElementById('counterparty_wrap');
   var invoiceStatusEl = document.getElementById('invoice_status');
   var invoiceDetailsEl = document.getElementById('invoice_details');
   var invoiceNumberEl = document.getElementById('invoice_number');
@@ -276,8 +358,12 @@
   function syncDisplay() {
     if (!cpEl) return;
     var v = cpEl.value;
-    rw.style.display = (v === '项目人员') ? '' : 'none';
-    nh.style.display = (v === '其他（收入）') ? '' : 'none';
+    var vatMode = isVatPaymentActive();
+    if (counterpartyWrap) {
+      counterpartyWrap.classList.toggle('d-none', vatMode);
+    }
+    rw.style.display = (!vatMode && v === '项目人员') ? '' : 'none';
+    nh.style.display = (!vatMode && v === '其他（收入）') ? '' : 'none';
     if (ch) {
       if (v === '其他（收入）') ch.textContent = '请备注收入来源';
       else if (v === '报销款') ch.textContent = '请备注报销用途';
@@ -294,6 +380,10 @@
   }
 
   function syncInvoiceSection() {
+    var invoiceSection = document.getElementById('tx_invoice_section');
+    if (invoiceSection) {
+      invoiceSection.classList.toggle('d-none', isVatPaymentActive());
+    }
     if (!invoiceStatusEl || !invoiceDetailsEl) return;
     var txType = currentTxType();
     Array.prototype.forEach.call(invoiceStatusEl.options, function(option) {
@@ -337,38 +427,207 @@
   var fundLabel = document.getElementById('fund_account_label');
   var workflowNote = document.getElementById('expense_workflow_note');
   var vatPaymentWrap = document.getElementById('vat_payment_wrap');
+  var vatPaymentPanel = document.getElementById('vat_payment_panel');
   var vatPaymentEl = document.getElementById('is_vat_payment');
   var projectEl = document.getElementById('tx_project');
+  var normalTab = document.getElementById('expense_tab_normal');
+  var vatTab = document.getElementById('expense_tab_vat');
+  var amountEl = document.getElementById('tx_amount');
+  var amountLabel = document.getElementById('tx_amount_label');
+  var vatPaidInput = document.getElementById('vat_paid_yuan');
+  var vatPreviewEl = document.getElementById('vat_payment_preview');
+  var vatIncomeOptionsEl = document.getElementById('vat_income_options');
+  var vatIncomeEmptyEl = document.getElementById('vat_income_empty');
+  var vatIncomeOptions = Array.prototype.slice.call(document.querySelectorAll('.vat-income-option'));
+  var allowedVatProjects = [];
+  try {
+    allowedVatProjects = JSON.parse(vatPaymentWrap ? (vatPaymentWrap.getAttribute('data-allowed-projects') || '[]') : '[]');
+  } catch (error) {
+    allowedVatProjects = [];
+  }
+
+  function isVatPaymentActive() {
+    return !!(vatPaymentEl && vatPaymentEl.value === '1' && currentTxType() === 'expense');
+  }
+
+  function projectAllowsVatPayment() {
+    var pid = Number(projectEl ? projectEl.value : 0);
+    return allowedVatProjects.indexOf(pid) >= 0;
+  }
+
+  function parseMoneyCents(value) {
+    var number = Number(String(value || '').replace(/,/g, '').replace(/[^\d.]/g, ''));
+    return Number.isFinite(number) ? Math.round(number * 100) : 0;
+  }
+
+  function formatCents(cents) {
+    return (Number(cents || 0) / 100).toLocaleString('zh-CN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+
+  function syncVatIncomeVisibility() {
+    if (!vatIncomeOptionsEl) return;
+    var pid = Number(projectEl ? projectEl.value : 0);
+    var eligibleCount = 0;
+    vatIncomeOptions.forEach(function(item) {
+      var show = Number(item.dataset.projectId || 0) === pid;
+      item.classList.toggle('d-none', !show);
+      var checkbox = item.querySelector('input[name="vat_income_ids"]');
+      if (checkbox) {
+        if (!show) checkbox.checked = false;
+        if (show) eligibleCount += 1;
+      }
+    });
+    if (vatIncomeEmptyEl) {
+      vatIncomeEmptyEl.classList.toggle('d-none', eligibleCount > 0);
+    }
+  }
+
+  function syncVatPreview() {
+    if (!vatPreviewEl) return;
+    var selected = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="vat_income_ids"]:checked')
+    );
+    if (!selected.length) {
+      vatPreviewEl.className = 'alert alert-light border py-2 mb-0 small';
+      vatPreviewEl.textContent = '请选择已开票收入，并填写上方“实缴税费总额”。';
+      return;
+    }
+    var totalGrossCents = 0;
+    var outputVat = 0;
+    selected.forEach(function(input) {
+      var item = input.closest('.vat-income-option');
+      if (!item) return;
+      totalGrossCents += Number(item.dataset.grossCents || 0);
+      outputVat += Number(item.dataset.outputVatCents || 0);
+    });
+    var totalPaid = parseMoneyCents(amountEl ? amountEl.value : '');
+    var vatPaid = vatPaidInput && String(vatPaidInput.value || '').trim()
+      ? parseMoneyCents(vatPaidInput.value)
+      : outputVat;
+    if (!totalPaid) {
+      vatPreviewEl.className = 'alert alert-light border py-2 mb-0 small';
+      vatPreviewEl.textContent = '已选收入合计 ¥' + formatCents(totalGrossCents)
+        + '，对应销项税 ¥' + formatCents(outputVat) + '。请在上方填写本次实际缴税总额。';
+      return;
+    }
+    var surtax = totalPaid - vatPaid;
+    if (surtax < 0) {
+      vatPreviewEl.className = 'alert alert-danger py-2 mb-0 small';
+      vatPreviewEl.textContent = '本次实缴税费总额不能小于实缴增值税 ¥' + formatCents(vatPaid) + '。';
+      return;
+    }
+    var rate = vatPaid > 0 ? (surtax / vatPaid * 100) : 0;
+    vatPreviewEl.className = 'alert alert-success border py-2 mb-0 small';
+    vatPreviewEl.textContent = '已选收入 ¥' + formatCents(totalGrossCents)
+      + '，销项税 ¥' + formatCents(outputVat)
+      + '；本次实缴增值税 ¥' + formatCents(vatPaid)
+      + '，城建税/附加税 ¥' + formatCents(surtax)
+      + '，反推附加税率约 ' + rate.toFixed(2) + '%。';
+  }
+
+  function setExpenseKind(kind) {
+    if (kind === 'vat' && (!projectAllowsVatPayment() || currentTxType() !== 'expense')) {
+      kind = 'normal';
+    }
+    if (vatPaymentEl) vatPaymentEl.value = kind === 'vat' ? '1' : '0';
+    if (normalTab) normalTab.classList.toggle('active', kind === 'normal');
+    if (normalTab) normalTab.classList.toggle('btn-primary', kind === 'normal');
+    if (normalTab) normalTab.classList.toggle('btn-outline-primary', kind !== 'normal');
+    if (vatTab) vatTab.classList.toggle('active', kind === 'vat');
+    if (vatTab) vatTab.classList.toggle('btn-primary', kind === 'vat');
+    if (vatTab) vatTab.classList.toggle('btn-outline-primary', kind !== 'vat');
+    if (vatPaymentPanel) vatPaymentPanel.classList.toggle('d-none', kind !== 'vat');
+    if (amountLabel) {
+      amountLabel.textContent = kind === 'vat' ? '实缴税费总额（元）' : '金额（元）';
+    }
+    if (kind === 'vat' && cpEl) {
+      cpEl.value = '其他';
+    }
+    syncVatIncomeVisibility();
+    syncInvoiceSection();
+    syncDisplay();
+    syncVatPreview();
+  }
+
   function syncWorkflow() {
     if (!typeEl || !settledWrap) return;
     var isExpense = typeEl.value === 'expense';
     if (fundLabel) fundLabel.textContent = isExpense ? '付款账户' : '到账账户';
     if (workflowNote) workflowNote.classList.toggle('d-none', !isExpense);
     if (vatPaymentWrap) vatPaymentWrap.classList.toggle('d-none', !isExpense);
-    if (!isExpense && vatPaymentEl) vatPaymentEl.checked = false;
+    if (!isExpense) {
+      setExpenseKind('normal');
+      if (amountLabel) amountLabel.textContent = '金额（元）';
+    }
     syncVatPaymentPermission();
     settledWrap.style.display = isExpense ? 'none' : '';
+    syncInvoiceSection();
   }
+
   function syncVatPaymentPermission() {
     if (!vatPaymentWrap || !vatPaymentEl) return;
-    var allowed = [];
-    try {
-      allowed = JSON.parse(vatPaymentWrap.getAttribute('data-allowed-projects') || '[]');
-    } catch (error) {
-      allowed = [];
-    }
-    var pid = Number(projectEl ? projectEl.value : 0);
     var isExpense = currentTxType() === 'expense';
-    var canMark = isExpense && allowed.indexOf(pid) >= 0;
-    vatPaymentEl.disabled = !canMark;
-    if (!canMark) vatPaymentEl.checked = false;
+    var canMark = isExpense && projectAllowsVatPayment();
+    if (vatTab) {
+      vatTab.disabled = !canMark;
+      vatTab.title = canMark ? '' : '仅项目负责人、公司财务或管理员可以录入增值税缴款';
+    }
+    if (!canMark && isVatPaymentActive()) {
+      setExpenseKind('normal');
+    }
   }
+
   if (typeEl) typeEl.addEventListener('change', syncWorkflow);
-  if (projectEl) projectEl.addEventListener('change', syncVatPaymentPermission);
+  if (projectEl) projectEl.addEventListener('change', function () {
+    syncVatPaymentPermission();
+    syncVatIncomeVisibility();
+    syncVatPreview();
+  });
+  if (normalTab) normalTab.addEventListener('click', function () { setExpenseKind('normal'); });
+  if (vatTab) vatTab.addEventListener('click', function () { setExpenseKind('vat'); });
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="vat_income_ids"]'), function (input) {
+    input.addEventListener('change', syncVatPreview);
+  });
+  if (amountEl) amountEl.addEventListener('input', syncVatPreview);
+  if (vatPaidInput) vatPaidInput.addEventListener('input', syncVatPreview);
   syncWorkflow();
+  setExpenseKind(isVatPaymentActive() ? 'vat' : 'normal');
   filterOptions();
   syncDisplay();
   syncInvoiceSection();
+
+  var txForm = document.getElementById('transactionForm');
+  var uninvoicedModalEl = document.getElementById('uninvoicedIncomeModal');
+  var confirmUninvoicedBtn = document.getElementById('confirmUninvoicedBtn');
+  var confirmUninvoicedEl = document.getElementById('confirm_uninvoiced');
+  var allowUninvoicedSubmit = false;
+  if (txForm && uninvoicedModalEl) {
+    txForm.addEventListener('submit', function (event) {
+      if (allowUninvoicedSubmit) {
+        allowUninvoicedSubmit = false;
+        return;
+      }
+      if (currentTxType() !== 'income') return;
+      var status = invoiceStatusEl ? invoiceStatusEl.value : 'none';
+      if (status === 'done') return;
+      event.preventDefault();
+      bootstrap.Modal.getOrCreateInstance(uninvoicedModalEl).show();
+    });
+    if (confirmUninvoicedBtn) {
+      confirmUninvoicedBtn.addEventListener('click', function () {
+        if (confirmUninvoicedEl) confirmUninvoicedEl.value = '1';
+        allowUninvoicedSubmit = true;
+        bootstrap.Modal.getOrCreateInstance(uninvoicedModalEl).hide();
+        window.setTimeout(function () {
+          if (txForm.requestSubmit) txForm.requestSubmit();
+          else txForm.submit();
+        }, 180);
+      });
+    }
+  }
 })();
 </script>
 {% endblock %}

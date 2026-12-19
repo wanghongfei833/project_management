@@ -130,6 +130,7 @@ from ..models import (
     TransactionEditRequest,
     TransactionType,
     User,
+    VatPaymentIncomeLink,
 )
 from ..upload_paths import (
     attachment_disk_suffix,

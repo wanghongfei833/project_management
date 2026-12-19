@@ -51,6 +51,7 @@ from ledger_app.models import (
     TransactionEditRequest, TransactionEditApproval,
     TransactionDeleteRequest, TransactionDeleteApproval,
     TransactionCreateRequest, TransactionCreateApproval,
+    VatPaymentIncomeLink,
     ProjectExpectedIncomeAdjustment, ProjectDividendDistribution,
     ProjectEndRequest, ProjectEndApproval, ProjectReviveRequest, ProjectReviveApproval,
     ProjectDeleteRequest, ProjectDeleteApproval,
@@ -5803,7 +5804,14 @@ class TestMultiCompanyFinanceSuite:
                 "counterparty": "业主[甲方]",
                 "recipient_user_id": 0,
                 "note": "50万项目收入",
-                "invoice_status": "pending",
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "VAT-PAY-500K",
+                "invoice_date": date.today().isoformat(),
+                "invoice_price_tax_mode": "inclusive",
+                "invoice_tax_rate": "0.13",
+                "invoice_amount_yuan": "500000.00",
             },
             follow_redirects=True,
         )
@@ -5830,7 +5838,7 @@ class TestMultiCompanyFinanceSuite:
             data={
                 "project_id": project.id,
                 "type": "expense",
-                "amount_yuan": "57522.12",
+                "amount_yuan": "64424.77",
                 "occur_date": date.today().isoformat(),
                 "fund_account": FundAccount.PUBLIC.value,
                 "counterparty": "其他",
@@ -5838,6 +5846,7 @@ class TestMultiCompanyFinanceSuite:
                 "note": "缴纳增值税",
                 "invoice_status": "none",
                 "is_vat_payment": "y",
+                "vat_income_ids": [str(income_tx.id)],
             },
             follow_redirects=True,
         )
@@ -5848,6 +5857,14 @@ class TestMultiCompanyFinanceSuite:
             is_vat_payment=True,
         ).one()
         assert vat_tx.status == "pending"
+        assert vat_tx.vat_paid_cents == 5_752_212
+        assert vat_tx.surtax_paid_cents == 690_265
+        assert vat_tx.inferred_surtax_rate == Decimal("0.1200")
+        link = VatPaymentIncomeLink.query.filter_by(
+            tax_transaction_id=vat_tx.id
+        ).one()
+        assert link.income_transaction_id == income_tx.id
+        assert link.output_vat_cents == 5_752_212
         client.post(
             f"/transactions/{vat_tx.id}/create-approve",
             data={"approval_mode": "override"},
@@ -5860,7 +5877,7 @@ class TestMultiCompanyFinanceSuite:
         client.post(
             f"/finance/payments/{vat_tx.id}/pay",
             data={
-                "paid_amount_yuan": "57522.12",
+                "paid_amount_yuan": "64424.77",
                 "payment_method": "银行转账",
                 "fund_account": FundAccount.PUBLIC.value,
             },
@@ -5872,7 +5889,7 @@ class TestMultiCompanyFinanceSuite:
 
         # 付款但没有凭证，款项进入实际现金支出，税费预留暂不冲减。
         balance_without_receipt = project_fund_balances([project.id])
-        assert balance_without_receipt.public_cents == 44_247_788
+        assert balance_without_receipt.public_cents == 43_557_523
         tax_without_receipt = project_tax_position(project)
         assert tax_without_receipt.paid_vat_cents == 0
         assert tax_without_receipt.total_reserve_cents == 6_442_477
@@ -5902,11 +5919,12 @@ class TestMultiCompanyFinanceSuite:
         assert vat_tx.payment_status == "closed"
         confirmed_tax = project_tax_position(project)
         assert confirmed_tax.paid_vat_cents == 5_752_212
+        assert confirmed_tax.paid_surtax_cents == 690_265
         assert confirmed_tax.vat_reserve_cents == 0
-        assert confirmed_tax.surtax_reserve_cents == 690_265
-        assert confirmed_tax.total_reserve_cents == 690_265
+        assert confirmed_tax.surtax_reserve_cents == 0
+        assert confirmed_tax.total_reserve_cents == 0
         final_balance = project_fund_balances([project.id])
-        assert final_balance.public_cents == 44_247_788
+        assert final_balance.public_cents == 43_557_523
         assert (
             final_balance.total_cents - confirmed_tax.total_reserve_cents
             == 43_557_523
@@ -5927,7 +5945,430 @@ class TestMultiCompanyFinanceSuite:
             ) - timedelta(days=1)
         company_position = company_tax_position(company, q_start, q_end)
         assert company_position.paid_vat_cents == 5_752_212
+        assert company_position.paid_surtax_cents == 690_265
         assert company_position.vat_reserve_cents == 0
+        assert company_position.surtax_reserve_cents == 0
+
+    def test_small_scale_vat_payment_links_incomes_and_infers_city_rate(
+        self, client
+    ):
+        seed = get_seed()
+        company = self._company(
+            "小规模缴税关联公司",
+            "小规模关联",
+            taxpayer_type="small_scale",
+            vat_rate="0.03",
+        )
+        project = self._project(
+            company.id, "小规模缴税关联项目", seed["users"]["admin"]
+        )
+        missing_project = self._project(
+            company.id, "无票收入校验项目", seed["users"]["admin"]
+        )
+        _db.session.add(
+            ProjectMember(
+                project_id=project.id,
+                user_id=seed["users"]["si"],
+            )
+        )
+        _db.session.add(
+            CompanyUserRole(
+                company_id=company.id,
+                user_id=seed["users"]["si"],
+                role="member",
+            )
+        )
+        _db.session.commit()
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+
+        def create_invoiced_income(amount: str, number: str):
+            client.post(
+                "/transactions/new",
+                data={
+                    "project_id": project.id,
+                    "type": "income",
+                    "amount_yuan": amount,
+                    "occur_date": date.today().isoformat(),
+                    "fund_account": FundAccount.PUBLIC.value,
+                    "settled": "y",
+                    "counterparty": "业主[甲方]",
+                    "recipient_user_id": 0,
+                    "note": f"3%专票收入 {number}",
+                    "invoice_status": "done",
+                    "invoice_type": "digital_special",
+                    "invoice_number": number,
+                    "invoice_date": date.today().isoformat(),
+                    "invoice_price_tax_mode": "inclusive",
+                    "invoice_tax_rate": "0.03",
+                    "invoice_amount_yuan": amount,
+                },
+                follow_redirects=True,
+            )
+            tx_row = (
+                Transaction.query.filter_by(
+                    project_id=project.id,
+                    type="income",
+                    note=f"3%专票收入 {number}",
+                ).one()
+            )
+            client.post(
+                f"/transactions/{tx_row.id}/create-approve",
+                data={"approval_mode": "override"},
+                follow_redirects=True,
+            )
+            _db.session.refresh(tx_row)
+            return tx_row
+
+        income_150 = create_invoiced_income(
+            "150000.00", "SMALL-150K-03"
+        )
+        income_90 = create_invoiced_income(
+            "90000.00", "SMALL-90K-03"
+        )
+
+        # 收入未填写发票时，服务端强制保存为待开票收入。
+        new_form = client.get("/transactions/new").get_data(as_text=True)
+        assert 'id="uninvoicedIncomeModal"' in new_form
+        assert "modal-dialog-centered" in new_form
+        assert 'id="vat_payment_panel"' in new_form
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": missing_project.id,
+                "type": "income",
+                "amount_yuan": "1000.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "没有发票的收入",
+                "invoice_status": "none",
+                "confirm_uninvoiced": "1",
+            },
+            follow_redirects=True,
+        )
+        missing_income = Transaction.query.filter_by(
+            project_id=missing_project.id,
+            type="income",
+            note="没有发票的收入",
+        ).one()
+        client.post(
+            f"/transactions/{missing_income.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(missing_income)
+        assert missing_income.invoice_status == "pending_output"
+
+        # 没有发票的收入不能用于关联增值税缴款。
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": missing_project.id,
+                "type": "expense",
+                "amount_yuan": "30.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "其他",
+                "recipient_user_id": 0,
+                "note": "错误关联无票收入",
+                "invoice_status": "none",
+                "is_vat_payment": "1",
+                "vat_income_ids": [str(missing_income.id)],
+            },
+            follow_redirects=True,
+        )
+        assert Transaction.query.filter_by(
+            project_id=missing_project.id,
+            is_vat_payment=True,
+            is_void=False,
+        ).count() == 0
+
+        # 实缴 4,521.84，关联 15 万收入，系统拆出增值税并反推城建税率。
+        pay_response = client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "expense",
+                "amount_yuan": "4521.84",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "其他",
+                "recipient_user_id": 0,
+                "note": "缴纳15万收入对应税费",
+                "invoice_status": "none",
+                "is_vat_payment": "1",
+                "vat_income_ids": [str(income_150.id)],
+                "attachments": (
+                    io.BytesIO(b"%PDF-1.4 tax payment"),
+                    "tax-payment.pdf",
+                ),
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert pay_response.status_code == 200
+        tax_tx = Transaction.query.filter_by(
+            project_id=project.id,
+            is_vat_payment=True,
+        ).one()
+        assert tax_tx.vat_paid_cents == 436_893
+        assert tax_tx.surtax_paid_cents == 15_291
+        assert tax_tx.inferred_surtax_rate == Decimal("0.0350")
+        link = VatPaymentIncomeLink.query.filter_by(
+            tax_transaction_id=tax_tx.id
+        ).one()
+        assert link.income_transaction_id == income_150.id
+        assert link.income_gross_cents == 15_000_000
+        assert link.output_vat_cents == 436_893
+
+        client.post(
+            f"/transactions/{tax_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        client.post(
+            f"/finance/payments/{tax_tx.id}/pay",
+            data={
+                "paid_amount_yuan": "4521.84",
+                "payment_method": "银行转账",
+                "fund_account": FundAccount.PUBLIC.value,
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(tax_tx)
+        assert tax_tx.payment_status == "closed"
+
+        profit = project_profit_row(project)
+        assert profit.output_tax_cents == 699_029
+        assert profit.surtax_rate == Decimal("0.0350")
+        assert profit.estimated_surtax_cents == 24_466
+        assert profit.operating_profit_cents == 23_276_505
+        tax_position = project_tax_position(
+            project, project_profit=profit
+        )
+        assert tax_position.paid_vat_cents == 436_893
+        assert tax_position.paid_surtax_cents == 15_291
+        assert tax_position.vat_reserve_cents == 262_136
+        assert tax_position.surtax_reserve_cents == 9_175
+        assert tax_position.total_reserve_cents == 271_311
+        funds = project_fund_balances([project.id])
+        assert funds.public_cents == 23_547_816
+        assert funds.total_cents - tax_position.total_reserve_cents == 23_276_505
+
+        # 同一笔收入不能重复关联新的增值税缴款。
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "expense",
+                "amount_yuan": "4368.93",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "其他",
+                "recipient_user_id": 0,
+                "note": "重复关联15万",
+                "invoice_status": "none",
+                "is_vat_payment": "1",
+                "vat_income_ids": [str(income_150.id)],
+            },
+            follow_redirects=True,
+        )
+        assert Transaction.query.filter_by(
+            project_id=project.id,
+            is_vat_payment=True,
+            is_void=False,
+        ).count() == 1
+
+        # 项目成员可以查看增值税缴款和拆分金额。
+        client.post("/logout")
+        login(client, "si")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        project_html = client.get(
+            f"/projects/{project.id}"
+        ).get_data(as_text=True)
+        assert "增值税已确认" in project_html
+        assert "4,368.93" in project_html
+        assert "152.91" in project_html
+
+    def test_admin_fixes_legacy_vat_payment_links_income_and_display(self, client):
+        seed = get_seed()
+        company = self._company(
+            "Legacy VAT Co",
+            "LVC",
+            taxpayer_type="small_scale",
+            vat_rate="0.03",
+        )
+        project = self._project(
+            company.id,
+            "Legacy VAT Project",
+            seed["users"]["admin"],
+        )
+        normal_project = self._project(
+            company.id,
+            "Normal Expense Project",
+            seed["users"]["admin"],
+        )
+        _db.session.add(
+            ProjectMember(
+                project_id=project.id,
+                user_id=seed["users"]["si"],
+            )
+        )
+        _db.session.add(
+            CompanyUserRole(
+                company_id=company.id,
+                user_id=seed["users"]["si"],
+                role="member",
+            )
+        )
+        _db.session.commit()
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "150000.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "Owner",
+                "recipient_user_id": 0,
+                "note": "legacy-vat-income",
+                "invoice_status": "done",
+                "invoice_type": "digital_special",
+                "invoice_number": "LEGACY-VAT-150K",
+                "invoice_date": date.today().isoformat(),
+                "invoice_price_tax_mode": "inclusive",
+                "invoice_tax_rate": "0.03",
+                "invoice_amount_yuan": "150000.00",
+            },
+            follow_redirects=True,
+        )
+        income = Transaction.query.filter_by(
+            project_id=project.id,
+            type="income",
+            note="legacy-vat-income",
+        ).one()
+        client.post(
+            f"/transactions/{income.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(income)
+        income.occur_date = date.today() - timedelta(days=20)
+        legacy = Transaction(
+            project_id=project.id,
+            company_id=company.id,
+            status="active",
+            type="expense",
+            amount_cents=436_893,
+            paid_amount_cents=436_893,
+            occur_date=date.today() - timedelta(days=5),
+            settled=True,
+            fund_account=FundAccount.PUBLIC.value,
+            counterparty="其他",
+            is_vat_payment=True,
+            payment_status="closed",
+            invoice_status="none",
+            created_by_user_id=seed["users"]["admin"],
+        )
+        _db.session.add(legacy)
+        _db.session.commit()
+
+        # 未来缴款反推出的实际附加税率不能回写历史日期。
+        historical = project_profit_row(
+            project,
+            end_date=date.today() - timedelta(days=6),
+        )
+        assert historical.surtax_rate == Decimal("0.12")
+
+        edit_html = client.get(
+            f"/transactions/{legacy.id}/edit"
+        ).get_data(as_text=True)
+        assert "管理员修正增值税缴款" in edit_html
+        assert f"收入 #{income.id}" in edit_html
+
+        fixed = client.post(
+            f"/transactions/{legacy.id}/vat-payment-fix",
+            data={
+                "amount_yuan": "4521.84",
+                "vat_paid_yuan": "4368.93",
+                "vat_income_ids": [str(income.id)],
+            },
+            follow_redirects=True,
+        )
+        assert fixed.status_code == 200
+        _db.session.refresh(legacy)
+        assert legacy.amount_cents == 452_184
+        assert legacy.paid_amount_cents == 452_184
+        assert legacy.vat_paid_cents == 436_893
+        assert legacy.surtax_paid_cents == 15_291
+        assert legacy.inferred_surtax_rate == Decimal("0.0350")
+        link = VatPaymentIncomeLink.query.filter_by(
+            tax_transaction_id=legacy.id,
+            income_transaction_id=income.id,
+        ).one()
+        assert link.income_gross_cents == 15_000_000
+        assert link.output_vat_cents == 436_893
+
+        current_profit = project_profit_row(project)
+        assert current_profit.surtax_rate == Decimal("0.0350")
+
+        project_html = client.get(
+            f"/projects/{project.id}"
+        ).get_data(as_text=True)
+        assert "关联收入" in project_html
+        assert f"#{income.id}" in project_html
+        assert "4,368.93" in project_html
+        assert "152.91" in project_html
+
+        list_html = client.get(
+            "/transactions"
+        ).get_data(as_text=True)
+        assert f"#{income.id}" in list_html
+        assert "增值税缴款" in list_html
+
+        # 表单隐藏字段为 "0" 时必须保持普通支出，不能误判为增值税缴款。
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": normal_project.id,
+                "type": "expense",
+                "amount_yuan": "100.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "其他",
+                "recipient_user_id": 0,
+                "note": "normal-hidden-zero",
+                "invoice_status": "none",
+                "is_vat_payment": "0",
+            },
+            follow_redirects=True,
+        )
+        normal_tx = Transaction.query.filter_by(
+            project_id=normal_project.id,
+            note="normal-hidden-zero",
+        ).one()
+        assert normal_tx.is_vat_payment is False
+        assert normal_tx.type == "expense"
 
     def test_profit_dividend_take_home_and_intercompany_consolidation(self, client):
         seed = get_seed()

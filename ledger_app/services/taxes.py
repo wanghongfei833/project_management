@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from sqlalchemy.orm import joinedload
+
 from ..extensions import db
 from ..models import (
     CompanyTaxDeclaration,
@@ -12,6 +14,7 @@ from ..models import (
     Project,
     Transaction,
     TransactionType,
+    VatPaymentIncomeLink,
 )
 from ..tax_rules import (
     TAX_TYPE_CIT,
@@ -85,14 +88,14 @@ def _payment_total(payment) -> int:
     return int(payment.amount_cents or 0)
 
 
-def closed_vat_payment_total(
+def closed_vat_payment_breakdown(
     *,
     project_id: int | None = None,
     company=None,
     start_date: date | None = None,
     end_date: date | None = None,
-) -> int:
-    """已财务付款、已补齐凭证的增值税支出流水合计。"""
+) -> tuple[int, int]:
+    """已付款且凭证闭环的增值税缴款：返回（增值税, 附加税/城建税）。"""
     query = Transaction.query.filter(
         Transaction.type == TransactionType.EXPENSE.value,
         Transaction.status == "active",
@@ -109,14 +112,50 @@ def closed_vat_payment_total(
         query = query.filter(Transaction.occur_date >= start_date)
     if end_date is not None:
         query = query.filter(Transaction.occur_date <= end_date)
-    return sum(
-        int(
+    vat_total = 0
+    surtax_total = 0
+    for tx in query.all():
+        full_amount = int(
             tx.paid_amount_cents
             if tx.paid_amount_cents is not None
             else tx.amount_cents or 0
         )
-        for tx in query.all()
+        if tx.vat_paid_cents is None:
+            # 兼容早期仅登记增值税的流水。
+            vat_total += full_amount
+        else:
+            vat_total += int(tx.vat_paid_cents or 0)
+            surtax_total += int(tx.surtax_paid_cents or 0)
+    return vat_total, surtax_total
+
+
+def closed_vat_payment_total(**kwargs) -> int:
+    vat_total, _surtax_total = closed_vat_payment_breakdown(**kwargs)
+    return vat_total
+
+
+def vat_payment_income_links_by_transaction(
+    transaction_ids,
+) -> dict[int, list[VatPaymentIncomeLink]]:
+    """按增值税缴款流水 ID 归集其关联的收入流水。"""
+    ids = {int(tid) for tid in transaction_ids if tid}
+    if not ids:
+        return {}
+    rows = (
+        VatPaymentIncomeLink.query.options(
+            joinedload(VatPaymentIncomeLink.income_transaction)
+        )
+        .filter(VatPaymentIncomeLink.tax_transaction_id.in_(ids))
+        .order_by(
+            VatPaymentIncomeLink.tax_transaction_id.asc(),
+            VatPaymentIncomeLink.income_transaction_id.asc(),
+        )
+        .all()
     )
+    result: dict[int, list[VatPaymentIncomeLink]] = {}
+    for row in rows:
+        result.setdefault(int(row.tax_transaction_id), []).append(row)
+    return result
 
 
 def company_tax_position(
@@ -150,7 +189,7 @@ def company_tax_position(
             amount = _payment_total(payment)
             paid_by_type[tax_type] = paid_by_type.get(tax_type, 0) + amount
             total_paid += amount
-    closed_vat_payment = closed_vat_payment_total(
+    closed_vat_payment, closed_tax_surtax = closed_vat_payment_breakdown(
         company=company,
         start_date=start_date,
         end_date=end_date,
@@ -160,6 +199,11 @@ def company_tax_position(
             paid_by_type.get(TAX_TYPE_VAT, 0) + closed_vat_payment
         )
         total_paid += closed_vat_payment
+    if closed_tax_surtax:
+        paid_by_type[TAX_TYPE_SURTAX] = (
+            paid_by_type.get(TAX_TYPE_SURTAX, 0) + closed_tax_surtax
+        )
+        total_paid += closed_tax_surtax
 
     estimated_vat = int(report.vat_payable_cents)
     estimated_surtax = int(report.surtax_cents)
@@ -267,12 +311,16 @@ def project_tax_position(
         for payment in payments
         if payment.declaration.tax_type == TAX_TYPE_VAT
     )
-    paid_vat += closed_vat_payment_total(project_id=int(project.id))
+    closed_vat, closed_surtax = closed_vat_payment_breakdown(
+        project_id=int(project.id)
+    )
+    paid_vat += closed_vat
     paid_surtax = sum(
         int(payment.amount_cents or 0)
         for payment in payments
         if payment.declaration.tax_type == TAX_TYPE_SURTAX
     )
+    paid_surtax += closed_surtax
     # 项目口径采用“估算与已申报取较大值”，避免新增收入后仍按旧申报额低估预留。
     vat_liability = max(estimated_vat, declared_vat)
     surtax_liability = max(estimated_surtax, declared_surtax)

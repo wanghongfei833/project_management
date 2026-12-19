@@ -762,6 +762,11 @@ class Transaction(db.Model):
         server_default="0",
         index=True,
     )
+    vat_paid_cents = db.Column(db.BigInteger, nullable=True)
+    surtax_paid_cents = db.Column(db.BigInteger, nullable=True)
+    inferred_surtax_rate = db.Column(
+        db.Numeric(8, 4), nullable=True
+    )
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     project = db.relationship("Project", back_populates="transactions")
@@ -772,6 +777,55 @@ class Transaction(db.Model):
     created_by = db.relationship("User", foreign_keys=[created_by_user_id])
     recipient_user = db.relationship("User", foreign_keys=[recipient_user_id])
     paid_by = db.relationship("User", foreign_keys=[paid_by_user_id])
+
+
+class VatPaymentIncomeLink(db.Model):
+    """增值税缴款流水与对应收入流水的关联。"""
+
+    __tablename__ = "vat_payment_income_links"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "tax_transaction_id",
+            "income_transaction_id",
+            name="uq_vat_payment_income_link",
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    tax_transaction_id = db.Column(
+        db.Integer,
+        db.ForeignKey("transactions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    income_transaction_id = db.Column(
+        db.Integer,
+        db.ForeignKey("transactions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    income_gross_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    output_vat_cents = db.Column(
+        db.BigInteger, nullable=False, default=0
+    )
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=True
+    )
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow
+    )
+
+    tax_transaction = db.relationship(
+        "Transaction", foreign_keys=[tax_transaction_id]
+    )
+    income_transaction = db.relationship(
+        "Transaction", foreign_keys=[income_transaction_id]
+    )
+    created_by = db.relationship(
+        "User", foreign_keys=[created_by_user_id]
+    )
 
 
 class TransactionEditRequest(db.Model):

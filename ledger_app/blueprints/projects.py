@@ -642,6 +642,13 @@ def project_detail(project_id: int):
         .order_by(Transaction.created_at.desc(), Transaction.id.desc())
         .all()
     )
+    vat_links_by_tx = vat_payment_income_links_by_transaction(
+        [
+            int(tx.id)
+            for tx in [*txs, *pending_txs]
+            if tx.is_vat_payment
+        ]
+    )
     open_edit_reqs = (
         TransactionEditRequest.query.filter_by(status="open")
         .join(Transaction, Transaction.id == TransactionEditRequest.transaction_id)
@@ -1102,6 +1109,7 @@ def project_detail(project_id: int):
         weekday_options=[(d, WEEKDAY_LABELS[d]) for d in range(1, 8)],
         can_manage_log_rules=_can_manage_log_rules(p),
         transactions=txs,
+        vat_links_by_tx=vat_links_by_tx,
         pending_transactions=pending_txs,
         create_req_by_tx=pending_create_req_by_tx,
         create_ready_by_tx=create_ready_by_tx,

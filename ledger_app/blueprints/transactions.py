@@ -207,6 +207,192 @@ def _parse_transaction_invoice_form(
     )
 
 
+def _vat_income_options(
+    projects: list[Project],
+    *,
+    exclude_tax_transaction_id: int | None = None,
+) -> list[dict]:
+    """列出可选增值税缴款收入，以及缺少发票/已关联的收入。"""
+    project_ids = [int(project.id) for project in projects]
+    if not project_ids:
+        return []
+    linked_query = (
+        db.session.query(VatPaymentIncomeLink.income_transaction_id)
+        .join(
+            Transaction,
+            Transaction.id == VatPaymentIncomeLink.tax_transaction_id,
+        )
+        .filter(
+            Transaction.is_vat_payment.is_(True),
+            Transaction.is_void.is_(False),
+        )
+    )
+    if exclude_tax_transaction_id is not None:
+        linked_query = linked_query.filter(
+            VatPaymentIncomeLink.tax_transaction_id
+            != int(exclude_tax_transaction_id)
+        )
+    linked_ids = {
+        int(row[0])
+        for row in linked_query.all()
+    }
+    txs = (
+        Transaction.query.filter(
+            Transaction.project_id.in_(project_ids),
+            Transaction.type == TransactionType.INCOME.value,
+            Transaction.status == "active",
+            Transaction.is_void.is_(False),
+        )
+        .order_by(Transaction.occur_date.desc(), Transaction.id.desc())
+        .all()
+    )
+    if not txs:
+        return []
+    invoice_rows = (
+        db.session.query(InvoiceAllocation, Invoice)
+        .join(Invoice, Invoice.id == InvoiceAllocation.invoice_id)
+        .filter(
+            InvoiceAllocation.transaction_id.in_(
+                [int(tx.id) for tx in txs]
+            ),
+            Invoice.direction == "output",
+            Invoice.status.in_(
+                ["pending", "verified", "red_flushed"]
+            ),
+        )
+        .all()
+    )
+    by_tx: dict[int, dict] = {}
+    for allocation, invoice in invoice_rows:
+        tid = int(allocation.transaction_id)
+        entry = by_tx.setdefault(
+            tid,
+            {
+                "output_vat_cents": 0,
+                "invoice_numbers": [],
+                "rates": set(),
+            },
+        )
+        entry["output_vat_cents"] += int(
+            allocation.tax_amount_cents or 0
+        )
+        number = (invoice.invoice_number or "").strip()
+        if number and number not in entry["invoice_numbers"]:
+            entry["invoice_numbers"].append(number)
+        entry["rates"].add(
+            normalize_tax_rate(invoice.tax_rate)
+        )
+    options = []
+    for tx in txs:
+        info = by_tx.get(int(tx.id), {})
+        output_vat = int(info.get("output_vat_cents") or 0)
+        linked = int(tx.id) in linked_ids
+        if linked:
+            eligible = False
+            reason = "该收入已关联增值税缴款"
+        elif output_vat <= 0:
+            eligible = False
+            reason = "尚未填写发票、税率或没有可计算的销项税额"
+        else:
+            eligible = True
+            reason = ""
+        rates = sorted(info.get("rates") or [])
+        options.append(
+            {
+                "id": int(tx.id),
+                "project_id": int(tx.project_id or 0),
+                "project_name": (
+                    tx.project.name if tx.project is not None else ""
+                ),
+                "occur_date": tx.occur_date,
+                "amount_cents": int(tx.amount_cents or 0),
+                "counterparty": tx.counterparty or "",
+                "note": tx.note or "",
+                "output_vat_cents": max(output_vat, 0),
+                "invoice_numbers": info.get("invoice_numbers") or [],
+                "rate_labels": [
+                    f"{rate * 100:.2f}%" for rate in rates
+                ],
+                "eligible": eligible,
+                "linked": linked,
+                "reason": reason,
+            }
+        )
+    return options
+
+
+def _parse_vat_payment_selection(
+    project: Project,
+    payment_total_cents: int,
+    *,
+    exclude_tax_transaction_id: int | None = None,
+) -> tuple[dict | None, str | None]:
+    raw_ids = request.form.getlist("vat_income_ids")
+    try:
+        income_ids = list(dict.fromkeys(int(value) for value in raw_ids))
+    except (TypeError, ValueError):
+        return None, "所选收入流水编号无效"
+    if not income_ids:
+        return None, "增值税缴款必须至少关联一笔已开票收入"
+    options = {
+        int(row["id"]): row
+        for row in _vat_income_options(
+            [project],
+            exclude_tax_transaction_id=exclude_tax_transaction_id,
+        )
+    }
+    selected = []
+    for income_id in income_ids:
+        row = options.get(int(income_id))
+        if row is None:
+            return None, "所选收入不存在或不属于当前项目"
+        if not row["eligible"]:
+            if row["linked"]:
+                return None, f"收入 #{income_id} 无法关联：{row['reason']}"
+            return (
+                None,
+                f"收入 #{income_id} 无法关联：{row['reason']}。"
+                "请先补充发票信息并完成修改审批",
+            )
+        selected.append(row)
+    selected_output_vat = sum(
+        int(row["output_vat_cents"] or 0) for row in selected
+    )
+    if selected_output_vat <= 0:
+        return None, "所选收入没有可计算销项税额，请先补充发票和税率"
+    raw_vat_paid = (request.form.get("vat_paid_yuan") or "").strip()
+    try:
+        vat_paid_cents = (
+            yuan_to_cents(raw_vat_paid)
+            if raw_vat_paid
+            else int(selected_output_vat)
+        )
+    except Exception:
+        return None, "本次实缴增值税金额格式不正确"
+    if vat_paid_cents <= 0:
+        return None, "本次实缴增值税必须大于 0"
+    if vat_paid_cents > int(payment_total_cents):
+        return None, "本次实缴税费总额不能小于其中的实缴增值税"
+    surtax_paid_cents = int(payment_total_cents) - int(vat_paid_cents)
+    inferred_rate = (
+        Decimal(surtax_paid_cents) / Decimal(vat_paid_cents)
+    ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    inferred_rate = max(
+        Decimal("0"), min(inferred_rate, Decimal("1"))
+    )
+    return {
+        "income_rows": selected,
+        "income_ids": income_ids,
+        "income_gross_cents": sum(
+            int(row["amount_cents"] or 0) for row in selected
+        ),
+        "output_vat_cents": int(selected_output_vat),
+        "vat_paid_cents": int(vat_paid_cents),
+        "surtax_paid_cents": int(surtax_paid_cents),
+        "inferred_surtax_rate": inferred_rate,
+    }, None
+
+
 def _create_invoice_for_transaction(
     *,
     tx: Transaction,
@@ -508,6 +694,9 @@ def transactions_list():
     )
     txs = pagination.items
     projects = _accessible_projects_query().order_by(Project.name.asc()).all()
+    vat_links_by_tx = vat_payment_income_links_by_transaction(
+        [int(tx.id) for tx in txs if tx.is_vat_payment]
+    )
 
     edit_req_by_tx = {}
     edit_ready_by_tx = {}
@@ -569,6 +758,7 @@ def transactions_list():
         edit_view_by_tx=edit_view_by_tx,
         member_count_by_project=member_count_by_project,
         projects=projects,
+        vat_links_by_tx=vat_links_by_tx,
         current_project_id=project_id,
         fund_account_label=fund_account_label,
         is_admin=is_admin(),
@@ -683,6 +873,7 @@ def transactions_new():
             if can_pay_for_project(int(p.id))
         ]
         selected_project_id = int(form.project_id.data or 0)
+        vat_income_options = _vat_income_options(projects)
         return render_template(
             "transaction_form.html",
             form=form,
@@ -700,6 +891,8 @@ def transactions_new():
             can_mark_vat_payment=(
                 selected_project_id in allowed_vat_project_ids
             ),
+            vat_income_options=vat_income_options,
+            is_vat_payment_initial=bool(form.is_vat_payment.data),
             invoice_types=[
                 (key, label) for key, label in INVOICE_TYPES.items()
             ],
@@ -742,28 +935,6 @@ def transactions_new():
         # 任何账号发起的事项都先进入待审批，不自动记发起人同意。
         tx_status = "pending"
         tx_amount_cents = yuan_to_cents(form.amount_yuan.data)
-        invoice_counterparty = (
-            outsourcing_item.vendor_name
-            if outsourcing_item is not None
-            else (counterparty or "")
-        )
-        invoice_data, tx_invoice_status, invoice_error = (
-            _parse_transaction_invoice_form(
-                project=p,
-                tx_type=tx_type,
-                tx_amount_cents=int(tx_amount_cents),
-                counterparty=invoice_counterparty,
-            )
-        )
-        if invoice_error:
-            flash(invoice_error, "danger")
-            return _render_form()
-        if is_workflow_expense:
-            tx_settled = False
-            payment_status = PAYMENT_PENDING
-        else:
-            tx_settled = bool(form.settled.data)
-            payment_status = None
         is_vat_payment = (
             bool(form.is_vat_payment.data)
             and tx_type == TransactionType.EXPENSE.value
@@ -774,6 +945,47 @@ def transactions_new():
                 "danger",
             )
             return _render_form()
+        vat_payment_selection = None
+        if is_vat_payment:
+            vat_payment_selection, vat_error = (
+                _parse_vat_payment_selection(
+                    p, int(tx_amount_cents)
+                )
+            )
+            if vat_error:
+                flash(vat_error, "danger")
+                return _render_form()
+            invoice_data = None
+            tx_invoice_status = "none"
+            counterparty = "税费缴纳"
+        else:
+            invoice_counterparty = (
+                outsourcing_item.vendor_name
+                if outsourcing_item is not None
+                else (counterparty or "")
+            )
+            invoice_data, tx_invoice_status, invoice_error = (
+                _parse_transaction_invoice_form(
+                    project=p,
+                    tx_type=tx_type,
+                    tx_amount_cents=int(tx_amount_cents),
+                    counterparty=invoice_counterparty,
+                )
+            )
+            if invoice_error:
+                flash(invoice_error, "danger")
+                return _render_form()
+            if (
+                tx_type == TransactionType.INCOME.value
+                and tx_invoice_status == "none"
+            ):
+                tx_invoice_status = "pending_output"
+        if is_workflow_expense:
+            tx_settled = False
+            payment_status = PAYMENT_PENDING
+        else:
+            tx_settled = bool(form.settled.data)
+            payment_status = None
         recipient_uid = int(form.recipient_user_id.data or 0)
         note_value = (form.note.data or "").strip()
         if outsourcing_item is not None and not note_value:
@@ -802,9 +1014,39 @@ def transactions_new():
             note=note_value or None, created_by_user_id=current_user.id,
             invoice_status=tx_invoice_status or "none",
             is_vat_payment=is_vat_payment,
+            vat_paid_cents=(
+                vat_payment_selection["vat_paid_cents"]
+                if vat_payment_selection
+                else None
+            ),
+            surtax_paid_cents=(
+                vat_payment_selection["surtax_paid_cents"]
+                if vat_payment_selection
+                else None
+            ),
+            inferred_surtax_rate=(
+                vat_payment_selection["inferred_surtax_rate"]
+                if vat_payment_selection
+                else None
+            ),
         )
         db.session.add(tx)
         db.session.flush()
+        if vat_payment_selection:
+            for income_row in vat_payment_selection["income_rows"]:
+                db.session.add(
+                    VatPaymentIncomeLink(
+                        tax_transaction_id=int(tx.id),
+                        income_transaction_id=int(income_row["id"]),
+                        income_gross_cents=int(
+                            income_row["amount_cents"]
+                        ),
+                        output_vat_cents=int(
+                            income_row["output_vat_cents"]
+                        ),
+                        created_by_user_id=int(current_user.id),
+                    )
+                )
         added = _save_transaction_attachments(tx)
         typ = "收入" if tx.type == TransactionType.INCOME.value else "支出"
         creq = TransactionCreateRequest(
@@ -832,7 +1074,17 @@ def transactions_new():
             f"发起新增流水 #{tx.id} 审批：{typ} ¥{format_cents(int(tx.amount_cents))}，"
             f"日期 {tx.occur_date}，{fund_account_label(tx.fund_account)}"
             + ("（付款申请：审批通过后待财务打款）" if is_workflow_expense else "")
-            + ("（增值税缴纳，付款并补齐凭证后自动冲减税费预留）" if is_vat_payment else "")
+            + (
+                "（增值税缴款，关联收入 "
+                + str(len(vat_payment_selection["income_rows"]))
+                + " 笔，实缴增值税 ¥"
+                + format_cents(vat_payment_selection["vat_paid_cents"])
+                + "，附加税 ¥"
+                + format_cents(vat_payment_selection["surtax_paid_cents"])
+                + "）"
+                if vat_payment_selection
+                else ""
+            )
             + (f"，附件 {added} 个" if added else ""),
             detail=f"request_id={creq.id}",
         )
@@ -865,6 +1117,14 @@ def transactions_new():
             created_invoice = None
             invoice_attached = 0
         db.session.commit()
+        if (
+            tx_type == TransactionType.INCOME.value
+            and tx_invoice_status == "pending_output"
+        ):
+            flash(
+                "当前收入未填写发票信息，已保存为待开票收入；后续请补录发票和税率。",
+                "warning",
+            )
         if outsourcing_item is not None:
             flash(
                 "已提交外包转款申请；审批通过并完成财务打款后，才计入外包已转出。"
@@ -942,6 +1202,24 @@ def transactions_edit(transaction_id: int):
         .order_by(Invoice.id.desc())
         .first()
     )
+    vat_links = (
+        vat_payment_income_links_by_transaction([int(tx.id)]).get(
+            int(tx.id), []
+        )
+        if tx.is_vat_payment
+        else []
+    )
+    linked_vat_income_ids = {
+        int(link.income_transaction_id) for link in vat_links
+    }
+    vat_fix_options = (
+        _vat_income_options(
+            [p],
+            exclude_tax_transaction_id=int(tx.id),
+        )
+        if is_admin() and tx.is_vat_payment
+        else []
+    )
     # 设置对方选项（含当前值，保证旧数据可编辑）
     _set_counterparty_choices(form, int(tx.project_id))
     old_cp = tx.counterparty or ""
@@ -991,6 +1269,10 @@ def transactions_edit(transaction_id: int):
             is_admin=is_admin(),
             outsourcing_link=outsourcing_link,
             linked_invoice=linked_invoice,
+            vat_links=vat_links,
+            linked_vat_income_ids=linked_vat_income_ids,
+            vat_fix_options=vat_fix_options,
+            cents_to_yuan=cents_to_yuan,
             invoice_types=[
                 (key, label) for key, label in INVOICE_TYPES.items()
             ],
@@ -1124,6 +1406,111 @@ def transactions_edit(transaction_id: int):
     return _render_edit_form()
 
 
+@bp.post("/transactions/<int:transaction_id>/vat-payment-fix")
+@login_required
+def transactions_vat_payment_fix(transaction_id: int):
+    """管理员直接修正已有增值税缴款的金额、拆分及关联收入。"""
+    if not is_admin():
+        abort(403)
+    tx = db.session.get(Transaction, transaction_id)
+    if (
+        not tx
+        or tx.is_void
+        or not tx.project_id
+        or tx.type != TransactionType.EXPENSE.value
+        or not tx.is_vat_payment
+    ):
+        flash("未找到可修正的增值税缴款流水", "warning")
+        return redirect(url_for("main.transactions_list"))
+    if tx.status != "active":
+        flash("待审批的缴款流水请先完成审批或取消后重新录入", "warning")
+        return redirect(
+            url_for(
+                "main.project_detail",
+                project_id=int(tx.project_id),
+            )
+        )
+    project = db.session.get(Project, int(tx.project_id))
+    try:
+        payment_total_cents = yuan_to_cents(
+            (request.form.get("amount_yuan") or "").strip()
+        )
+    except Exception:
+        payment_total_cents = 0
+    if payment_total_cents <= 0:
+        flash("本次实缴税费总额必须大于 0", "danger")
+        return redirect(
+            url_for("main.transactions_edit", transaction_id=tx.id)
+        )
+    selection, error = _parse_vat_payment_selection(
+        project,
+        payment_total_cents,
+        exclude_tax_transaction_id=int(tx.id),
+    )
+    if error or selection is None:
+        flash(error or "增值税缴款关联信息无效", "danger")
+        return redirect(
+            url_for("main.transactions_edit", transaction_id=tx.id)
+        )
+
+    tx.amount_cents = int(payment_total_cents)
+    if tx.settled or tx.payment_status in ("paid", "closed"):
+        tx.paid_amount_cents = int(payment_total_cents)
+    tx.counterparty = "税费缴纳"
+    tx.vat_paid_cents = int(selection["vat_paid_cents"])
+    tx.surtax_paid_cents = int(selection["surtax_paid_cents"])
+    tx.inferred_surtax_rate = selection["inferred_surtax_rate"]
+    if not (tx.note or "").strip():
+        income_labels = "、".join(
+            f"#{row['id']}" for row in selection["income_rows"]
+        )
+        tx.note = (
+            "增值税及城建/附加税"
+            + (f"（关联收入 {income_labels}）" if income_labels else "")
+        )
+
+    VatPaymentIncomeLink.query.filter_by(
+        tax_transaction_id=int(tx.id)
+    ).delete(synchronize_session=False)
+    for income_row in selection["income_rows"]:
+        db.session.add(
+            VatPaymentIncomeLink(
+                tax_transaction_id=int(tx.id),
+                income_transaction_id=int(income_row["id"]),
+                income_gross_cents=int(income_row["amount_cents"]),
+                output_vat_cents=int(income_row["output_vat_cents"]),
+                created_by_user_id=int(current_user.id),
+            )
+        )
+    _log_project_activity(
+        int(tx.project_id),
+        "transaction.vat_payment_fix",
+        (
+            f"管理员修正增值税缴款 #{tx.id}：总额 "
+            f"¥{format_cents(int(tx.amount_cents))}，"
+            f"其中增值税 ¥{format_cents(int(tx.vat_paid_cents))}、"
+            f"附加税 ¥{format_cents(int(tx.surtax_paid_cents))}，"
+            f"关联收入 "
+            + "、".join(
+                f"#{row['id']}" for row in selection["income_rows"]
+            )
+        ),
+        detail=(
+            f"vat_paid_cents={tx.vat_paid_cents};"
+            f"surtax_paid_cents={tx.surtax_paid_cents};"
+            f"inferred_surtax_rate={tx.inferred_surtax_rate}"
+        ),
+    )
+    db.session.commit()
+    flash(
+        "增值税缴款已修正，后续税费预留将按本次实缴拆分和关联收入计算。",
+        "success",
+    )
+    return redirect(
+        url_for("main.transactions_edit", transaction_id=tx.id)
+    )
+
+
 @bp.post("/transactions/<int:transaction_id>/edit-approve")
 @login_required
 def transactions_edit_approve(transaction_id: int):
@@ -1248,6 +1635,29 @@ def transactions_delete_request(transaction_id: int):
     if getattr(tx, "status", "active") != "active":
         flash("该流水尚未审核生效，无法删除。", "warning")
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
+
+    linked_tax = (
+        db.session.query(VatPaymentIncomeLink)
+        .join(
+            Transaction,
+            Transaction.id == VatPaymentIncomeLink.tax_transaction_id,
+        )
+        .filter(
+            VatPaymentIncomeLink.income_transaction_id == int(tx.id),
+            Transaction.is_vat_payment.is_(True),
+            Transaction.is_void.is_(False),
+        )
+        .first()
+    )
+    if linked_tax is not None:
+        flash(
+            f"该收入已关联增值税缴款 #{linked_tax.tax_transaction_id}，"
+            "不能直接删除；请先由管理员在该增值税缴款中修正关联收入。",
+            "warning",
+        )
+        return redirect(
+            url_for("main.project_detail", project_id=tx.project_id)
+        )
 
     if not (is_admin() or _is_project_member(int(tx.project_id), current_user.id)):
         flash("你不是该项目成员，无法发起删除申请", "danger")

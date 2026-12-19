@@ -17,6 +17,81 @@
     <strong>凭证</strong>：勾选下方「删除」并提交、或选择新文件上传，会在<strong>本次提交时立即生效</strong>（与字段审批流程无关）。
   </div>
 
+  {% if is_admin and transaction.is_vat_payment %}
+    <div class="card border-warning mb-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-2">
+          <div>
+            <div class="fw-semibold text-warning-emphasis">
+              <i class="bi bi-shield-check me-1"></i>管理员修正增值税缴款
+            </div>
+            <div class="small text-muted">
+              仅管理员可用，保存后立即生效，不创建修改申请。用于修正历史缴款金额、增值税/附加税拆分和关联收入。
+            </div>
+          </div>
+          {% if vat_links %}
+            <div class="small text-muted">
+              当前关联：
+              {% for link in vat_links %}
+                收入 #{{ link.income_transaction_id }}{% if not loop.last %}、{% endif %}
+              {% endfor %}
+            </div>
+          {% endif %}
+        </div>
+        <form method="post" action="{{ url_for('main.transactions_vat_payment_fix', transaction_id=transaction.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="row g-2 align-items-end mb-3">
+            <div class="col-md-4">
+              <label class="form-label small mb-1">本次实缴税费总额（元）</label>
+              <input type="text" name="amount_yuan" class="form-control form-control-sm"
+                     value="{{ cents_to_yuan(transaction.amount_cents) }}" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1">其中实缴增值税（元）</label>
+              <input type="text" name="vat_paid_yuan" class="form-control form-control-sm"
+                     value="{{ cents_to_yuan(transaction.vat_paid_cents if transaction.vat_paid_cents is not none else transaction.amount_cents) }}"
+                     placeholder="留空则等于所选收入销项税">
+            </div>
+            <div class="col-md-4 small text-muted">
+              总额减去实缴增值税后，自动记为城建税/附加税，并反推实际附加税率。
+            </div>
+          </div>
+          <div class="small fw-semibold mb-1">关联已开票收入</div>
+          <div class="d-grid gap-2 mb-3">
+            {% for item in vat_fix_options %}
+              <label class="border rounded p-2 {% if not item.eligible %}bg-light text-muted{% endif %}">
+                <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+                  <div>
+                    {% if item.eligible %}
+                      <input class="form-check-input me-1" type="checkbox" name="vat_income_ids" value="{{ item.id }}"
+                             {% if item.id in linked_vat_income_ids %}checked{% endif %}>
+                    {% endif %}
+                    <span class="fw-semibold">收入 #{{ item.id }} · {{ item.occur_date }} · ¥ {{ item.amount_cents|money }}</span>
+                    <div class="small">{% if item.note %}{{ item.note }}{% else %}{{ item.counterparty or '无备注' }}{% endif %}</div>
+                  </div>
+                  <div class="text-end small">
+                    {% if item.eligible %}
+                      <div>销项税：<strong>¥ {{ item.output_vat_cents|money }}</strong></div>
+                      <div>发票：{{ item.invoice_numbers|join('、') }} · {{ item.rate_labels|join(' / ') }}</div>
+                    {% else %}
+                      <div class="text-danger">{{ item.reason }}</div>
+                    {% endif %}
+                  </div>
+                </div>
+              </label>
+            {% else %}
+              <div class="alert alert-warning py-2 mb-0 small">当前项目没有可关联的已开票收入。</div>
+            {% endfor %}
+          </div>
+          <button class="btn btn-sm btn-warning" type="submit"
+                  onclick="return confirm('确认直接保存增值税缴款修正？该操作会立即更新税费与利润计算。');">
+            保存增值税缴款修正
+          </button>
+        </form>
+      </div>
+    </div>
+  {% endif %}
+
   {% if outsourcing_link %}
     <div class="alert alert-warning">
       这笔支出已归集到外包项

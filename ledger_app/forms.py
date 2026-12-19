@@ -201,7 +201,11 @@ class TransactionForm(FlaskForm):
     )
     occur_date = DateField("发生日期", default=date.today, validators=[DataRequired()])
     settled = BooleanField("已到账/已付款", default=True)
-    is_vat_payment = BooleanField("增值税缴纳", default=False)
+    is_vat_payment = BooleanField(
+        "增值税缴纳",
+        default=False,
+        false_values=(False, "false", "", "0"),
+    )
     fund_account = SelectField(
         "到账/付款账户",
         choices=[(key, label) for key, label in FUND_ACCOUNT_LABELS.items()],

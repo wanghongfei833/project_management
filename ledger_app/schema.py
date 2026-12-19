@@ -2300,6 +2300,56 @@ def _migration_0018_recalculate_invoice_allocations() -> None:
     db.session.commit()
 
 
+def _migration_0019_vat_payment_income_links() -> None:
+    """增值税缴款拆分字段与关联收入流水表。"""
+    for column, definition in (
+        ("vat_paid_cents", "BIGINT"),
+        ("surtax_paid_cents", "BIGINT"),
+        ("inferred_surtax_rate", "NUMERIC(8,4)"),
+    ):
+        if _table_exists("transactions") and not _column_exists(
+            "transactions", column
+        ):
+            db.session.execute(
+                text(
+                    f"ALTER TABLE transactions ADD COLUMN "
+                    f"{column} {definition}"
+                )
+            )
+    if not _table_exists("vat_payment_income_links"):
+        db.session.execute(
+            text(
+                """
+                CREATE TABLE vat_payment_income_links (
+                  id INTEGER PRIMARY KEY,
+                  tax_transaction_id INTEGER NOT NULL,
+                  income_transaction_id INTEGER NOT NULL,
+                  income_gross_cents BIGINT NOT NULL DEFAULT 0,
+                  output_vat_cents BIGINT NOT NULL DEFAULT 0,
+                  created_by_user_id INTEGER,
+                  created_at DATETIME NOT NULL,
+                  FOREIGN KEY(tax_transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+                  FOREIGN KEY(income_transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+                  FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+                  UNIQUE(tax_transaction_id, income_transaction_id)
+                )
+                """
+            )
+        )
+    for column in (
+        "tax_transaction_id",
+        "income_transaction_id",
+    ):
+        db.session.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS "
+                f"ix_vat_payment_income_links_{column} "
+                f"ON vat_payment_income_links ({column})"
+            )
+        )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2358,6 +2408,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0018",
         "按发票当前税率修复历史归集税额",
         _migration_0018_recalculate_invoice_allocations,
+    ),
+    (
+        "0019",
+        "增值税缴款关联收入流水与实际附加税率",
+        _migration_0019_vat_payment_income_links,
     ),
 ]
 
