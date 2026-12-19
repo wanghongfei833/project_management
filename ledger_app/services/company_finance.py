@@ -163,6 +163,19 @@ def _project_profit_row(
         )
         if is_dividend:
             continue
+        is_vat_payment = (
+            tx.type == TransactionType.EXPENSE.value
+            and bool(getattr(tx, "is_vat_payment", False))
+        )
+        if is_vat_payment:
+            # 增值税缴纳减少实际现金，但不再重复计入营业成本和营业利润。
+            if tx.settled:
+                cash_paid += int(
+                    tx.paid_amount_cents
+                    if tx.paid_amount_cents is not None
+                    else tx.amount_cents or 0
+                )
+            continue
 
         if tx.type == TransactionType.INCOME.value:
             gross = int(tx.amount_cents or 0)

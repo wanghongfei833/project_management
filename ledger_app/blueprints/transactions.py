@@ -51,6 +51,8 @@ def _execute_transaction_edit_request(
     tx.counterparty = req.new_counterparty
     tx.recipient_user_id = req.new_recipient_user_id
     tx.note = req.new_note
+    if tx.type != TransactionType.EXPENSE.value:
+        tx.is_vat_payment = False
     _sync_paid_amount_after_edit(tx)
     req.status = "executed"
     req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -458,6 +460,12 @@ def transactions_new():
                 tax_rate_choices.append(
                     (default_tax_rate, f"{default_rate * 100:.2f}%")
                 )
+        allowed_vat_project_ids = [
+            int(p.id)
+            for p in projects
+            if can_pay_for_project(int(p.id))
+        ]
+        selected_project_id = int(form.project_id.data or 0)
         return render_template(
             "transaction_form.html",
             form=form,
@@ -470,6 +478,10 @@ def transactions_new():
             invoice_price_tax_modes=INVOICE_PRICE_TAX_MODE_CHOICES,
             invoice_default_price_tax_mode=normalize_price_tax_mode(
                 profile.default_price_tax_mode if profile else "inclusive"
+            ),
+            vat_payment_allowed_project_ids=allowed_vat_project_ids,
+            can_mark_vat_payment=(
+                selected_project_id in allowed_vat_project_ids
             ),
             invoice_types=[
                 (key, label) for key, label in INVOICE_TYPES.items()
@@ -535,6 +547,16 @@ def transactions_new():
         else:
             tx_settled = bool(form.settled.data)
             payment_status = None
+        is_vat_payment = (
+            bool(form.is_vat_payment.data)
+            and tx_type == TransactionType.EXPENSE.value
+        )
+        if is_vat_payment and not can_pay_for_project(int(p.id)):
+            flash(
+                "只有项目负责人、公司财务或管理员可以将支出标记为增值税缴纳",
+                "danger",
+            )
+            return _render_form()
         recipient_uid = int(form.recipient_user_id.data or 0)
         note_value = (form.note.data or "").strip()
         if outsourcing_item is not None and not note_value:
@@ -562,6 +584,7 @@ def transactions_new():
             ),
             note=note_value or None, created_by_user_id=current_user.id,
             invoice_status=tx_invoice_status or "none",
+            is_vat_payment=is_vat_payment,
         )
         db.session.add(tx)
         db.session.flush()
@@ -592,6 +615,7 @@ def transactions_new():
             f"发起新增流水 #{tx.id} 审批：{typ} ¥{format_cents(int(tx.amount_cents))}，"
             f"日期 {tx.occur_date}，{fund_account_label(tx.fund_account)}"
             + ("（付款申请：审批通过后待财务打款）" if is_workflow_expense else "")
+            + ("（增值税缴纳，付款并补齐凭证后自动冲减税费预留）" if is_vat_payment else "")
             + (f"，附件 {added} 个" if added else ""),
             detail=f"request_id={creq.id}",
         )

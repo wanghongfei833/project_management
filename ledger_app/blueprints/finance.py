@@ -24,7 +24,11 @@ def _load_tx(tx_id: int):
 
 def _mark_closed_if_receipted(tx: Transaction) -> bool:
     """已付款/已到账且凭证齐全 → 闭环。返回是否刚闭环。"""
-    if tx.payment_status == PAYMENT_PAID and tx.attachments:
+    has_receipt = (
+        Attachment.query.filter_by(transaction_id=int(tx.id)).first()
+        is not None
+    )
+    if tx.payment_status == PAYMENT_PAID and has_receipt:
         tx.payment_status = PAYMENT_CLOSED
         tx.closed_at = utcnow()
         return True

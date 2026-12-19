@@ -5461,6 +5461,163 @@ class TestMultiCompanyFinanceSuite:
         assert company_position.vat_reserve_cents == 0
         assert company_position.surtax_reserve_cents == 0
 
+    def test_vat_payment_transaction_offsets_reserve_after_payment_and_receipt(
+        self, client
+    ):
+        seed = get_seed()
+        company = self._company(
+            "流水增值税公司",
+            "流水增值税",
+            taxpayer_type="general",
+            vat_rate="0.13",
+        )
+        project = self._project(
+            company.id, "流水增值税项目", seed["users"]["admin"]
+        )
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "500000.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "50万项目收入",
+                "invoice_status": "pending",
+            },
+            follow_redirects=True,
+        )
+        income_tx = Transaction.query.filter_by(
+            project_id=project.id, type="income"
+        ).one()
+        client.post(
+            f"/transactions/{income_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(income_tx)
+
+        before_profit = project_profit_row(project)
+        assert before_profit.operating_profit_cents == 43_557_523
+        before_tax = project_tax_position(
+            project, project_profit=before_profit
+        )
+        assert before_tax.total_reserve_cents == 6_442_477
+        assert before_tax.paid_vat_cents == 0
+
+        response = client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "expense",
+                "amount_yuan": "57522.12",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "counterparty": "其他",
+                "recipient_user_id": 0,
+                "note": "缴纳增值税",
+                "invoice_status": "none",
+                "is_vat_payment": "y",
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        vat_tx = Transaction.query.filter_by(
+            project_id=project.id,
+            type="expense",
+            is_vat_payment=True,
+        ).one()
+        assert vat_tx.status == "pending"
+        client.post(
+            f"/transactions/{vat_tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        _db.session.refresh(vat_tx)
+        assert vat_tx.status == "active"
+        assert vat_tx.payment_status == "approved"
+
+        client.post(
+            f"/finance/payments/{vat_tx.id}/pay",
+            data={
+                "paid_amount_yuan": "57522.12",
+                "payment_method": "银行转账",
+                "fund_account": FundAccount.PUBLIC.value,
+            },
+            follow_redirects=True,
+        )
+        _db.session.refresh(vat_tx)
+        assert vat_tx.settled is True
+        assert vat_tx.payment_status == "paid"
+
+        # 付款但没有凭证，款项进入实际现金支出，税费预留暂不冲减。
+        balance_without_receipt = project_fund_balances([project.id])
+        assert balance_without_receipt.public_cents == 44_247_788
+        tax_without_receipt = project_tax_position(project)
+        assert tax_without_receipt.paid_vat_cents == 0
+        assert tax_without_receipt.total_reserve_cents == 6_442_477
+        profit_after_payment = project_profit_row(project)
+        assert (
+            profit_after_payment.operating_profit_cents
+            == before_profit.operating_profit_cents
+            == 43_557_523
+        )
+        project_html = client.get(f"/projects/{project.id}").get_data(
+            as_text=True
+        )
+        assert "增值税待补凭证" in project_html
+
+        client.post(
+            f"/finance/payments/{vat_tx.id}/receipt",
+            data={
+                "attachments": (
+                    io.BytesIO(b"%PDF-1.4 vat payment receipt"),
+                    "vat-payment.pdf",
+                )
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        _db.session.refresh(vat_tx)
+        assert vat_tx.payment_status == "closed"
+        confirmed_tax = project_tax_position(project)
+        assert confirmed_tax.paid_vat_cents == 5_752_212
+        assert confirmed_tax.vat_reserve_cents == 0
+        assert confirmed_tax.surtax_reserve_cents == 690_265
+        assert confirmed_tax.total_reserve_cents == 690_265
+        final_balance = project_fund_balances([project.id])
+        assert final_balance.public_cents == 44_247_788
+        assert (
+            final_balance.total_cents - confirmed_tax.total_reserve_cents
+            == 43_557_523
+        )
+        project_html = client.get(f"/projects/{project.id}").get_data(
+            as_text=True
+        )
+        assert "增值税已确认" in project_html
+
+        today = date.today()
+        quarter_start_month = ((today.month - 1) // 3) * 3 + 1
+        q_start = date(today.year, quarter_start_month, 1)
+        if quarter_start_month == 10:
+            q_end = date(today.year, 12, 31)
+        else:
+            q_end = date(
+                today.year, quarter_start_month + 3, 1
+            ) - timedelta(days=1)
+        company_position = company_tax_position(company, q_start, q_end)
+        assert company_position.paid_vat_cents == 5_752_212
+        assert company_position.vat_reserve_cents == 0
+
     def test_profit_dividend_take_home_and_intercompany_consolidation(self, client):
         seed = get_seed()
         company = self._company(

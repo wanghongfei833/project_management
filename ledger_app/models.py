@@ -755,6 +755,13 @@ class Transaction(db.Model):
     invoice_status = db.Column(
         db.String(24), nullable=False, default="none", index=True
     )  # none / pending_input / pending_output / done
+    is_vat_payment = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        index=True,
+    )
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     project = db.relationship("Project", back_populates="transactions")

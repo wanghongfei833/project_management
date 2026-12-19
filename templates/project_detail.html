@@ -1191,6 +1191,17 @@
                       <span class="project-badge gray">未付款</span>
                     {% endif %}
                   </div>
+                  {% if t.is_vat_payment %}
+                    <div class="mt-1">
+                      {% if t.payment_status == 'closed' and t.settled %}
+                        <span class="project-badge green">增值税已确认</span>
+                      {% elif t.settled %}
+                        <span class="project-badge amber">增值税待补凭证</span>
+                      {% else %}
+                        <span class="project-badge gray">增值税待付款</span>
+                      {% endif %}
+                    </div>
+                  {% endif %}
                 </td>
                 <td>{{ t.created_by.username if t.created_by else '—' }}</td>
                 <td>

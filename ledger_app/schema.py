@@ -2200,6 +2200,30 @@ def _migration_0015_tax_declarations_and_rules() -> None:
     db.session.commit()
 
 
+def _migration_0016_transaction_vat_payment_flag() -> None:
+    """流水中的增值税缴纳标记。"""
+    if _table_exists("transactions") and not _column_exists(
+        "transactions", "is_vat_payment"
+    ):
+        db.session.execute(
+            text(
+                "ALTER TABLE transactions ADD COLUMN "
+                "is_vat_payment BOOLEAN NOT NULL DEFAULT 0"
+            )
+        )
+    if _table_exists("transactions") and _column_exists(
+        "transactions", "is_vat_payment"
+    ):
+        db.session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS "
+                "ix_transactions_is_vat_payment "
+                "ON transactions (is_vat_payment)"
+            )
+        )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2243,6 +2267,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0015",
         "统一税费规则、税费申报与实际缴纳台账",
         _migration_0015_tax_declarations_and_rules,
+    ),
+    (
+        "0016",
+        "流水增值税缴纳标记",
+        _migration_0016_transaction_vat_payment_flag,
     ),
 ]
 

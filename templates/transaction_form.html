@@ -86,6 +86,22 @@
             “已付款”由财务打款时记录，不能在登记时直接跳过。
           </div>
         </div>
+        {% if not outsourcing_item %}
+          <div class="col-12 d-none" id="vat_payment_wrap" data-allowed-projects='{{ vat_payment_allowed_project_ids|tojson }}'>
+            <div class="alert alert-light border py-2 mb-0">
+              <div class="form-check">
+                {{ form.is_vat_payment(class="form-check-input", id="is_vat_payment", disabled=not can_mark_vat_payment) }}
+                <label class="form-check-label fw-semibold" for="is_vat_payment">
+                  这笔支出是增值税缴纳
+                </label>
+              </div>
+              <div class="form-text mb-0">
+                付款完成并补齐完税凭证后，自动冲减项目增值税预留；不会重复扣减项目营业利润。
+                仅项目负责人、公司财务或管理员可以勾选。
+              </div>
+            </div>
+          </div>
+        {% endif %}
         {% if outsourcing_item %}
           <input type="hidden" name="counterparty" value="{{ outsourcing_counterparty }}">
           <div class="col-md-6">
@@ -320,14 +336,35 @@
   var settledWrap = document.getElementById('settled_wrap');
   var fundLabel = document.getElementById('fund_account_label');
   var workflowNote = document.getElementById('expense_workflow_note');
+  var vatPaymentWrap = document.getElementById('vat_payment_wrap');
+  var vatPaymentEl = document.getElementById('is_vat_payment');
+  var projectEl = document.getElementById('tx_project');
   function syncWorkflow() {
     if (!typeEl || !settledWrap) return;
     var isExpense = typeEl.value === 'expense';
     if (fundLabel) fundLabel.textContent = isExpense ? '付款账户' : '到账账户';
     if (workflowNote) workflowNote.classList.toggle('d-none', !isExpense);
+    if (vatPaymentWrap) vatPaymentWrap.classList.toggle('d-none', !isExpense);
+    if (!isExpense && vatPaymentEl) vatPaymentEl.checked = false;
+    syncVatPaymentPermission();
     settledWrap.style.display = isExpense ? 'none' : '';
   }
+  function syncVatPaymentPermission() {
+    if (!vatPaymentWrap || !vatPaymentEl) return;
+    var allowed = [];
+    try {
+      allowed = JSON.parse(vatPaymentWrap.getAttribute('data-allowed-projects') || '[]');
+    } catch (error) {
+      allowed = [];
+    }
+    var pid = Number(projectEl ? projectEl.value : 0);
+    var isExpense = currentTxType() === 'expense';
+    var canMark = isExpense && allowed.indexOf(pid) >= 0;
+    vatPaymentEl.disabled = !canMark;
+    if (!canMark) vatPaymentEl.checked = false;
+  }
   if (typeEl) typeEl.addEventListener('change', syncWorkflow);
+  if (projectEl) projectEl.addEventListener('change', syncVatPaymentPermission);
   syncWorkflow();
   filterOptions();
   syncDisplay();

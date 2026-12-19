@@ -10,6 +10,8 @@ from ..models import (
     CompanyTaxPayment,
     DividendDeclaration,
     Project,
+    Transaction,
+    TransactionType,
 )
 from ..tax_rules import (
     TAX_TYPE_CIT,
@@ -18,7 +20,11 @@ from ..tax_rules import (
     TAX_TYPE_SURTAX,
     TAX_TYPE_VAT,
 )
-from .company_finance import company_profit_report, project_profit_row
+from .company_finance import (
+    _transaction_company_filter,
+    company_profit_report,
+    project_profit_row,
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +85,40 @@ def _payment_total(payment) -> int:
     return int(payment.amount_cents or 0)
 
 
+def closed_vat_payment_total(
+    *,
+    project_id: int | None = None,
+    company=None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> int:
+    """已财务付款、已补齐凭证的增值税支出流水合计。"""
+    query = Transaction.query.filter(
+        Transaction.type == TransactionType.EXPENSE.value,
+        Transaction.status == "active",
+        Transaction.is_void.is_(False),
+        Transaction.settled.is_(True),
+        Transaction.payment_status == "closed",
+        Transaction.is_vat_payment.is_(True),
+    )
+    if project_id is not None:
+        query = query.filter(Transaction.project_id == int(project_id))
+    elif company is not None:
+        query = query.filter(_transaction_company_filter(company))
+    if start_date is not None:
+        query = query.filter(Transaction.occur_date >= start_date)
+    if end_date is not None:
+        query = query.filter(Transaction.occur_date <= end_date)
+    return sum(
+        int(
+            tx.paid_amount_cents
+            if tx.paid_amount_cents is not None
+            else tx.amount_cents or 0
+        )
+        for tx in query.all()
+    )
+
+
 def company_tax_position(
     company,
     start_date: date,
@@ -110,6 +150,16 @@ def company_tax_position(
             amount = _payment_total(payment)
             paid_by_type[tax_type] = paid_by_type.get(tax_type, 0) + amount
             total_paid += amount
+    closed_vat_payment = closed_vat_payment_total(
+        company=company,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    if closed_vat_payment:
+        paid_by_type[TAX_TYPE_VAT] = (
+            paid_by_type.get(TAX_TYPE_VAT, 0) + closed_vat_payment
+        )
+        total_paid += closed_vat_payment
 
     estimated_vat = int(report.vat_payable_cents)
     estimated_surtax = int(report.surtax_cents)
@@ -217,6 +267,7 @@ def project_tax_position(
         for payment in payments
         if payment.declaration.tax_type == TAX_TYPE_VAT
     )
+    paid_vat += closed_vat_payment_total(project_id=int(project.id))
     paid_surtax = sum(
         int(payment.amount_cents or 0)
         for payment in payments

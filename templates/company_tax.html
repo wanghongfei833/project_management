@@ -318,4 +318,42 @@
     </table>
   </div>
 </div>
+
+{% if closed_vat_transactions %}
+  <div class="card shadow-sm mt-4">
+    <div class="card-header fw-semibold">流水中已确认的增值税支出</div>
+    <div class="table-responsive">
+      <table class="table data-table align-middle mb-0">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>项目</th>
+            <th class="text-end">金额</th>
+            <th>付款账户</th>
+            <th>凭证</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for tx in closed_vat_transactions %}
+            <tr>
+              <td>{{ tx.occur_date }}</td>
+              <td>{{ tx.project.name if tx.project else '—' }}</td>
+              <td class="text-end fw-semibold">¥ {{ (tx.paid_amount_cents if tx.paid_amount_cents is not none else tx.amount_cents)|money }}</td>
+              <td>{{ fund_account_labels.get(tx.fund_account, tx.fund_account) }}</td>
+              <td>
+                {% for attachment in tx.attachments %}
+                  <a class="d-block small" href="{{ url_for('main.uploads', filename=attachment.stored_path) }}" target="_blank">{{ attachment.filename }}</a>
+                {% else %}
+                  <span class="text-muted">—</span>
+                {% endfor %}
+              </td>
+              <td class="small text-muted">{{ tx.note or '增值税缴纳' }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{% endif %}
 {% endblock %}

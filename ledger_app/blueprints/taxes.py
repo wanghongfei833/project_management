@@ -64,6 +64,24 @@ def company_tax_page():
         .all()
     )
     projects = _company_projects_for_tax(company)
+    project_ids = [int(project.id) for project in projects]
+    closed_vat_transactions = (
+        Transaction.query.filter(
+            Transaction.project_id.in_(project_ids),
+            Transaction.type == TransactionType.EXPENSE.value,
+            Transaction.status == "active",
+            Transaction.is_void.is_(False),
+            Transaction.settled.is_(True),
+            Transaction.payment_status == "closed",
+            Transaction.is_vat_payment.is_(True),
+            Transaction.occur_date >= start_date,
+            Transaction.occur_date <= end_date,
+        )
+        .order_by(Transaction.occur_date.desc(), Transaction.id.desc())
+        .all()
+        if project_ids
+        else []
+    )
     declaration_form = CompanyTaxDeclarationForm()
     declaration_form.project_id.choices = [
         (0, "不归属项目（公司级）")
@@ -92,6 +110,7 @@ def company_tax_page():
         end_date=end_date,
         declarations=declarations,
         payments=payments,
+        closed_vat_transactions=closed_vat_transactions,
         declaration_form=declaration_form,
         estimates=estimates,
         tax_type_labels=TAX_TYPE_LABELS,
