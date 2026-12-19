@@ -1654,59 +1654,87 @@
 
           <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-2">
             <div>
-              <div class="fw-semibold">人员均分红测算（不含 admin）</div>
+              <div class="fw-semibold">人员可分配资金测算（不含 admin）</div>
               <div class="small text-muted">
-                按当前项目估算营业利润 ¥ {{ project_profit.operating_profit_cents|money }}
-                平均分给 {{ equal_dividend.rows|length }} 位项目成员
+                资金池视为已经提现，直接均分；公户先扣除项目税费预留，再参与均分。
               </div>
             </div>
-            <span class="badge text-bg-light border">分红个税率 {{ (equal_dividend.dividend_tax_rate * 100)|round(2) }}%</span>
+            <span class="badge text-bg-light border">{{ equal_distribution.rows|length }} 位项目成员</span>
           </div>
 
-          {% if project_profit.operating_profit_cents <= 0 %}
+          <div class="table-responsive mb-3">
+            <table class="table table-sm data-table align-middle mb-0">
+              <tbody>
+                <tr>
+                  <td>公户余额</td>
+                  <td class="text-end fw-semibold">¥ {{ public_balance_cents|money }}</td>
+                </tr>
+                <tr>
+                  <td>减：项目税费预留</td>
+                  <td class="text-end text-danger">− ¥ {{ project_tax.total_reserve_cents|money }}</td>
+                </tr>
+                <tr class="fw-semibold">
+                  <td>公户可分配</td>
+                  <td class="text-end text-success">¥ {{ public_distributable_cents|money }}</td>
+                </tr>
+                <tr>
+                  <td>资金池已提现（直接均分，不再重复扣税）</td>
+                  <td class="text-end fw-semibold text-info">¥ {{ pool_distributable_cents|money }}</td>
+                </tr>
+                <tr class="fw-bold" style="background:#fff6e2;">
+                  <td>合计可分配</td>
+                  <td class="text-end">¥ {{ cash_distribution_total_cents|money }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {% if public_tax_shortfall_cents > 0 %}
             <div class="alert alert-warning py-2 small">
-              当前项目估算营业利润不大于 0，均分红基数按 ¥0.00 测算。
+              公户余额不足以覆盖项目税费预留，缺口
+              <strong>¥ {{ public_tax_shortfall_cents|money }}</strong>；公户可分配金额暂按 ¥0.00 计算。
             </div>
           {% endif %}
 
-          {% if equal_dividend.rows %}
+          {% if equal_distribution.rows %}
             <div class="table-responsive">
               <table class="table data-table align-middle mb-0">
                 <thead>
                   <tr>
                     <th>人员</th>
-                    <th class="text-end">税前分红</th>
-                    <th class="text-end">分红个税</th>
-                    <th class="text-end">实际到手</th>
+                    <th class="text-end">资金池直接分</th>
+                    <th class="text-end">公户可分配</th>
+                    <th class="text-end">合计每人</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {% for row in equal_dividend.rows %}
+                  {% for row in equal_distribution.rows %}
                     <tr>
                       <td class="fw-semibold">{{ row.name }}</td>
-                      <td class="text-end">¥ {{ row.gross_cents|money }}</td>
-                      <td class="text-end text-danger">− ¥ {{ row.tax_cents|money }}</td>
-                      <td class="text-end fw-semibold text-success">¥ {{ row.net_cents|money }}</td>
+                      <td class="text-end">¥ {{ row.pool_cents|money }}</td>
+                      <td class="text-end">¥ {{ row.public_cents|money }}</td>
+                      <td class="text-end fw-semibold text-success">¥ {{ row.total_cents|money }}</td>
                     </tr>
                   {% endfor %}
                 </tbody>
                 <tfoot>
                   <tr class="fw-semibold">
-                    <td>合计（{{ equal_dividend.rows|length }} 人）</td>
-                    <td class="text-end">¥ {{ equal_dividend.total_gross_cents|money }}</td>
-                    <td class="text-end text-danger">− ¥ {{ equal_dividend.total_tax_cents|money }}</td>
-                    <td class="text-end text-success">¥ {{ equal_dividend.total_net_cents|money }}</td>
+                    <td>合计（{{ equal_distribution.rows|length }} 人）</td>
+                    <td class="text-end">¥ {{ equal_distribution.pool_total_cents|money }}</td>
+                    <td class="text-end">¥ {{ equal_distribution.public_total_cents|money }}</td>
+                    <td class="text-end text-success">¥ {{ equal_distribution.total_cents|money }}</td>
                   </tr>
                 </tfoot>
               </table>
             </div>
             <div class="small text-muted mt-2">
-              均分金额按分取整，除不尽时按成员顺序补 1 分；个税按每位成员的分红金额逐人计算并四舍五入到分。
-              本测算基于项目估算营业利润，尚未扣除公司企业所得税和法定盈余公积，最终以公司可分配利润及实际分红决议为准。
+              均分金额按分取整，除不尽时按成员顺序补 1 分。
+              资金池视为已经提现，本表直接按人数均分，不再从资金池重复扣税；
+              本测算是资金分配预估，实际分红个税以分红页面及财务申报为准。
             </div>
           {% else %}
             <div class="alert alert-light border small mb-0">
-              当前项目没有可参与均分红的非 admin 成员。
+              当前项目没有可参与均分的非 admin 成员。
             </div>
           {% endif %}
 

@@ -68,6 +68,7 @@ from ledger_app.services.subcontracts import project_link_summary
 from ledger_app.services.outsourcing import project_outsourcing_summary
 from ledger_app.services.company_finance import (
     company_profit_report,
+    equal_cash_distribution_estimate,
     equal_dividend_estimate,
     project_profit_row,
 )
@@ -4993,6 +4994,39 @@ class TestMultiCompanyFinanceSuite:
         assert dividend_plan.total_tax_cents == 8_711_504
         assert dividend_plan.total_net_cents == 34_846_019
 
+        pool = ensure_project_fund_pool(project, commit=True)
+        _db.session.add(
+            FundTransfer(
+                project_id=project.id,
+                pool_id=pool.id,
+                from_account=FundAccount.PUBLIC.value,
+                to_account=FundAccount.POOL.value,
+                amount_cents=10_000_000,
+                occur_date=date.today(),
+                method="银行转账",
+                note="资金池已提现测试",
+                created_by_user_id=seed["users"]["admin"],
+            )
+        )
+        _db.session.commit()
+        distribution_plan = equal_cash_distribution_estimate(
+            project_members,
+            33_557_523,
+            10_000_000,
+        )
+        assert [row.pool_cents for row in distribution_plan.rows] == [
+            5_000_000,
+            5_000_000,
+        ]
+        assert [row.public_cents for row in distribution_plan.rows] == [
+            16_778_762,
+            16_778_761,
+        ]
+        assert [row.total_cents for row in distribution_plan.rows] == [
+            21_778_762,
+            21_778_761,
+        ]
+
         html = client.get(f"/projects/{project.id}").get_data(as_text=True)
         assert "已实现净利润" not in html
         assert "项目估算营业利润" in html
@@ -5003,14 +5037,15 @@ class TestMultiCompanyFinanceSuite:
         assert "57,522.12" in html
         assert "6,902.65" in html
         assert "价税分离" in html
-        assert "人员均分红测算（不含 admin）" in html
+        assert "人员可分配资金测算（不含 admin）" in html
+        assert "资金池直接分" in html
+        assert "公户可分配" in html
+        assert "合计每人" in html
+        assert "335,575.23" in html
+        assert "100,000.00" in html
+        assert "50,000.00" in html
         assert "217,787.62" in html
         assert "217,787.61" in html
-        assert "43,557.52" in html
-        assert "174,230.10" in html
-        assert "174,230.09" in html
-        assert "87,115.04" in html
-        assert "348,460.19" in html
 
     def test_tax_period_snapshot_is_immutable_and_duplicate_safe(self, client):
         seed = get_seed()

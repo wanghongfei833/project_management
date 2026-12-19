@@ -105,6 +105,23 @@ class EqualDividendSummary:
     total_net_cents: int
 
 
+@dataclass(frozen=True)
+class EqualCashDistributionRow:
+    user_id: int | None
+    name: str
+    public_cents: int
+    pool_cents: int
+    total_cents: int
+
+
+@dataclass(frozen=True)
+class EqualCashDistributionSummary:
+    rows: tuple[EqualCashDistributionRow, ...]
+    public_total_cents: int
+    pool_total_cents: int
+    total_cents: int
+
+
 def company_projects(company_id: int, company=None) -> list[Project]:
     company = company or db.session.get(Company, int(company_id))
     query = Project.query
@@ -536,6 +553,53 @@ def equal_dividend_estimate(
         total_gross_cents=sum(row.gross_cents for row in rows),
         total_tax_cents=sum(row.tax_cents for row in rows),
         total_net_cents=sum(row.net_cents for row in rows),
+    )
+
+
+def _equal_cents(total_cents: int, count: int) -> list[int]:
+    if count <= 0:
+        return []
+    base, remainder = divmod(max(int(total_cents or 0), 0), count)
+    return [
+        base + (1 if index < remainder else 0)
+        for index in range(count)
+    ]
+
+
+def equal_cash_distribution_estimate(
+    members,
+    public_cents: int,
+    pool_cents: int,
+) -> EqualCashDistributionSummary:
+    """资金池直接均分；公户金额应先由调用方扣除税费预留。"""
+    eligible = sorted(
+        [
+            member
+            for member in members
+            if getattr(member, "role", None) != Role.ADMIN.value
+            and (getattr(member, "username", None) or "").lower() != "admin"
+        ],
+        key=lambda member: (getattr(member, "username", "") or "").lower(),
+    )
+    public_shares = _equal_cents(public_cents, len(eligible))
+    pool_shares = _equal_cents(pool_cents, len(eligible))
+    rows = [
+        EqualCashDistributionRow(
+            user_id=int(getattr(member, "id", 0) or 0) or None,
+            name=getattr(member, "username", "") or "",
+            public_cents=int(public_shares[index]),
+            pool_cents=int(pool_shares[index]),
+            total_cents=int(
+                public_shares[index] + pool_shares[index]
+            ),
+        )
+        for index, member in enumerate(eligible)
+    ]
+    return EqualCashDistributionSummary(
+        rows=tuple(rows),
+        public_total_cents=sum(row.public_cents for row in rows),
+        pool_total_cents=sum(row.pool_cents for row in rows),
+        total_cents=sum(row.total_cents for row in rows),
     )
 
 

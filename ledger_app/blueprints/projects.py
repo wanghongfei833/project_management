@@ -873,10 +873,21 @@ def project_detail(project_id: int):
     expected_total_cents = int(link_summary.total_receivable_cents)
     project_profit = project_profit_row(p)
     project_tax = project_tax_position(p, project_profit=project_profit)
-    equal_dividend = equal_dividend_estimate(
+    public_distributable_cents = max(
+        int(fund_balances.public_cents)
+        - int(project_tax.total_reserve_cents),
+        0,
+    )
+    pool_distributable_cents = max(int(fund_balances.pool_cents), 0)
+    public_tax_shortfall_cents = max(
+        int(project_tax.total_reserve_cents)
+        - int(fund_balances.public_cents),
+        0,
+    )
+    equal_distribution = equal_cash_distribution_estimate(
         members,
-        project_profit.operating_profit_cents,
-        project_profit.dividend_tax_rate,
+        public_distributable_cents,
+        pool_distributable_cents,
     )
     finance = build_project_finance(
         p,
@@ -1133,7 +1144,13 @@ def project_detail(project_id: int):
         finance=finance,
         project_profit=project_profit,
         project_tax=project_tax,
-        equal_dividend=equal_dividend,
+        equal_distribution=equal_distribution,
+        public_distributable_cents=int(public_distributable_cents),
+        pool_distributable_cents=int(pool_distributable_cents),
+        cash_distribution_total_cents=int(
+            public_distributable_cents + pool_distributable_cents
+        ),
+        public_tax_shortfall_cents=int(public_tax_shortfall_cents),
         balance_after_by_tx_id=balance_after_by_tx_id,
         profit_realized_cents=int(profit_realized_cents),
         profit_if_fully_collected_cents=int(profit_if_fully_collected_cents),
