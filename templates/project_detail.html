@@ -846,13 +846,13 @@
           </div>
           <div class="project-kpi is-amber">
             <div class="d-flex align-items-center justify-content-between gap-2">
-              <div class="project-kpi-label">项目估算营业利润</div>
+              <div class="project-kpi-label">项目预计可分配利润</div>
               <button class="profit-detail-btn" type="button" data-bs-toggle="modal" data-bs-target="#profitCalcModal">
                 <i class="bi bi-list-ul me-1"></i>详情
               </button>
             </div>
-            <div class="project-kpi-value">¥ {{ project_profit.operating_profit_cents|money }}</div>
-            <div class="project-kpi-note">不含税收入 ¥ {{ project_profit.revenue_ex_vat_cents|money }} · 现金结余 ¥ {{ profit_realized_cents|money }}</div>
+            <div class="project-kpi-value">¥ {{ cash_distribution_total_cents|money }}</div>
+            <div class="project-kpi-note">当前现金 ¥ {{ available_fund_cents|money }} · 剩余税费预留 ¥ {{ project_tax.total_reserve_cents|money }}</div>
           </div>
         </div>
         {% if project_profit.uninvoiced_income_cents > 0 %}
@@ -994,13 +994,12 @@
                 <div class="value text-success">¥ {{ project_profit.revenue_ex_vat_cents|money }}</div>
               </div>
               <div class="project-mini-stat">
-                <div class="label">项目估算营业利润</div>
-                <div class="value {% if project_profit.operating_profit_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ project_profit.operating_profit_cents|money }}</div>
+                <div class="label">项目预计可分配利润</div>
+                <div class="value {% if cash_distribution_total_cents < 0 %}text-danger{% else %}text-success{% endif %}">¥ {{ cash_distribution_total_cents|money }}</div>
               </div>
             </div>
             <div class="small text-muted mt-3">
-              经营利润按已生效流水估算：不含税收入 − 计税成本 − 附加税合计（已缴附加税 + 剩余收入估算）；支出按财务实付金额统计。
-              企业所得税、股东分红个税在公司利润和分红页面继续核算。
+              主口径按现金收支展示：累计收款 − 全部已付款 − 剩余税费预留。点击“详情”可继续展开税务/毛利口径计算。
             </div>
           </div>
         </div>
@@ -1593,24 +1592,89 @@
       <div class="modal-content">
         <div class="modal-header">
           <div>
-            <h5 class="modal-title" id="profitCalcModalLabel">项目估算营业利润 · 计算过程</h5>
-            <div class="small text-muted mt-1">按当前项目已生效流水及对应发票/公司税务档案实时测算</div>
+            <h5 class="modal-title" id="profitCalcModalLabel">项目预计可分配利润 · 计算过程</h5>
+            <div class="small text-muted mt-1">现金口径为主，税务/毛利口径可展开核验</div>
           </div>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
         </div>
         <div class="modal-body">
-          <div class="alert alert-light border py-2 small">
+          <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-2">
             <div>
-              当前口径：<strong>{{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}</strong>
-              · 默认税率 <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong>
-              · 实际反推附加税率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
+              <div class="fw-semibold">项目预计可分配利润（现金口径）</div>
+              <div class="small text-muted">累计收款 − 全部实际付款 − 剩余税费预留</div>
             </div>
-            {% if project_profit.uninvoiced_income_cents > 0 %}
-              <div class="text-warning-emphasis mt-1">
-                其中 ¥ {{ project_profit.uninvoiced_income_cents|money }} 尚未关联发票，税额暂按默认税率估算。
-              </div>
-            {% endif %}
+            <span class="badge text-bg-light border">
+              {{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}
+            </span>
           </div>
+
+          <div class="table-responsive mb-3">
+            <table class="table profit-calc-table align-middle">
+              <tbody>
+                <tr>
+                  <td class="calc-step">① 项目累计收款</td>
+                  <td class="calc-amount">¥ {{ received_cents|money }}</td>
+                  <td class="calc-note">已到账且已生效的收入流水</td>
+                </tr>
+                <tr>
+                  <td class="calc-step">② 减：累计已支付流水</td>
+                  <td class="calc-amount text-danger">− ¥ {{ paid_cents|money }}</td>
+                  <td class="calc-note">
+                    全部已结算支出，含税费缴款<br>
+                    <span class="text-muted">
+                      普通经营支出 ¥ {{ project_profit.gross_cost_cents|money }}；
+                      已缴增值税 ¥ {{ project_profit.paid_vat_cents|money }}；
+                      已缴附加税 ¥ {{ project_profit.paid_surtax_cents|money }}
+                      {% if other_cash_paid_cents > 0 %}；其他已支付 ¥ {{ other_cash_paid_cents|money }}{% endif %}
+                    </span>
+                  </td>
+                </tr>
+                <tr class="calc-result">
+                  <td class="calc-step">③ 当前账面现金</td>
+                  <td class="calc-amount">¥ {{ available_fund_cents|money }}</td>
+                  <td class="calc-note">① − ②；等于公户余额 + 资金池余额</td>
+                </tr>
+                <tr>
+                  <td class="calc-step">④ 减：剩余税费预留</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_tax.total_reserve_cents|money }}</td>
+                  <td class="calc-note">
+                    尚未缴纳的税费<br>
+                    <span class="text-muted">
+                      增值税 ¥ {{ project_tax.vat_reserve_cents|money }}
+                      + 附加税 ¥ {{ project_tax.surtax_reserve_cents|money }}
+                    </span>
+                  </td>
+                </tr>
+                <tr class="calc-final">
+                  <td class="calc-step">⑤ 项目预计可分配利润</td>
+                  <td class="calc-amount">¥ {{ cash_distribution_total_cents|money }}</td>
+                  <td class="calc-note">③ − ④（资金池已提现部分按现有规则直接均分）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="alert alert-light border py-2 small">
+            ②中的“已支付流水”<strong>已经包含完整的税费缴款 ¥{{ vat_payment_cash_cents|money }}</strong>；
+            ④只预留下一步仍需缴纳的税费，不会重复扣除已经缴纳的部分。
+          </div>
+
+          <details class="mt-3">
+            <summary class="fw-semibold small" style="cursor:pointer;">
+              查看税务 / 毛利口径计算（用于核验税额）
+            </summary>
+            <div class="mt-3">
+              <div class="alert alert-light border py-2 small">
+                <div>
+                  当前口径：<strong>{{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}</strong>
+                  · 默认税率 <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong>
+                  · 实际反推附加税率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
+                </div>
+                {% if project_profit.uninvoiced_income_cents > 0 %}
+                  <div class="text-warning-emphasis mt-1">
+                    其中 ¥ {{ project_profit.uninvoiced_income_cents|money }} 尚未关联发票，税额暂按默认税率估算。
+                  </div>
+                {% endif %}
+              </div>
 
           <div class="alert alert-primary-subtle border py-2 small">
             {% if project_profit.taxpayer_type == 'general' %}
@@ -1680,6 +1744,8 @@
               </tbody>
             </table>
           </div>
+            </div>
+          </details>
 
           <hr class="my-4">
 

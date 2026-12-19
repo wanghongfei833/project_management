@@ -5184,6 +5184,9 @@ class TestMultiCompanyFinanceSuite:
         html = client.get(f"/projects/{project.id}").get_data(as_text=True)
         assert "已实现净利润" not in html
         assert "项目估算营业利润" in html
+        assert "项目预计可分配利润（现金口径）" in html
+        assert "累计已支付流水" in html
+        assert "查看税务 / 毛利口径计算" in html
         assert "442,477.88" in html
         assert "435,575.23" in html
         assert "尚未关联发票" in html
@@ -6207,6 +6210,8 @@ class TestMultiCompanyFinanceSuite:
         assert "152.91" in project_html
         assert "已缴附加税" in project_html
         assert "剩余收入估算附加税" in project_html
+        assert "项目预计可分配利润（现金口径）" in project_html
+        assert "4,521.84" in project_html
         assert "2,621.36" in project_html
         assert "91.75" in project_html
 

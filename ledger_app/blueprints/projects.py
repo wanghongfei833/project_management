@@ -1139,6 +1139,17 @@ def project_detail(project_id: int):
         delete_view=delete_view,
         received_cents=int(received_cents),
         paid_cents=int(paid_cents),
+        vat_payment_cash_cents=int(
+            project_profit.paid_vat_cents
+            + project_profit.paid_surtax_cents
+        ),
+        other_cash_paid_cents=max(
+            int(paid_cents)
+            - int(project_profit.gross_cost_cents)
+            - int(project_profit.paid_vat_cents)
+            - int(project_profit.paid_surtax_cents),
+            0,
+        ),
         expected_total_cents=int(expected_total_cents),
         expected_net_cents=int(expected_net_cents),
         received_net_cents=int(received_net_cents),
