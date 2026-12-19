@@ -73,6 +73,11 @@ class ProjectProfitRow:
     input_tax_cents: int
     deductible_input_tax_cents: int
     vat_payable_cents: int
+    paid_vat_cents: int
+    paid_surtax_cents: int
+    remaining_vat_cents: int
+    surtax_estimate_base_cents: int
+    remaining_surtax_cents: int
     estimated_surtax_cents: int
     cash_profit_cents: int
     operating_profit_cents: int
@@ -199,6 +204,9 @@ def _project_profit_row(
     allocated_input = 0
     cash_received = 0
     cash_paid = 0
+    paid_vat = 0
+    paid_vat_with_surtax = 0
+    paid_surtax = 0
     allows_input_vat = taxpayer_type == "general" and bool(
         input_vat_deductible
     )
@@ -216,13 +224,25 @@ def _project_profit_row(
             and bool(getattr(tx, "is_vat_payment", False))
         )
         if is_vat_payment:
-            # 增值税缴纳减少实际现金，但不再重复计入营业成本和营业利润。
+            # 增值税缴纳减少实际现金；增值税不进入成本，附加税单独核算。
             if tx.settled:
-                cash_paid += int(
+                paid_total = int(
                     tx.paid_amount_cents
                     if tx.paid_amount_cents is not None
                     else tx.amount_cents or 0
                 )
+                cash_paid += paid_total
+                if (
+                    tx.payment_status == "closed"
+                    and tx.vat_paid_cents is not None
+                ):
+                    paid_vat += int(tx.vat_paid_cents or 0)
+                    paid_vat_with_surtax += int(tx.vat_paid_cents or 0)
+                    paid_surtax += int(tx.surtax_paid_cents or 0)
+                else:
+                    # 兼容仅登记增值税、尚未拆分附加税的历史流水；
+                    # 这部分对应的附加税仍应计入剩余估算。
+                    paid_vat += paid_total
             continue
 
         if tx.type == TransactionType.INCOME.value:
@@ -274,7 +294,13 @@ def _project_profit_row(
         project_vat = max(output_tax - deductible_input_tax, 0)
     else:
         project_vat = max(output_tax, 0)
-    estimated_surtax = _round_money(Decimal(project_vat) * surtax_rate)
+    remaining_vat = max(project_vat - paid_vat, 0)
+    surtax_estimate_base = max(project_vat - paid_vat_with_surtax, 0)
+    remaining_surtax = _round_money(
+        Decimal(surtax_estimate_base) * surtax_rate
+    )
+    # 已确认的附加税只扣一次；未被关联缴款覆盖的部分才继续估算。
+    estimated_surtax = paid_surtax + remaining_surtax
     gross_profit = revenue_ex_vat - cost_ex_vat
     operating_profit = gross_profit - estimated_surtax
     return ProjectProfitRow(
@@ -288,6 +314,11 @@ def _project_profit_row(
         input_tax_cents=int(input_tax),
         deductible_input_tax_cents=int(deductible_input_tax),
         vat_payable_cents=int(project_vat),
+        paid_vat_cents=int(paid_vat),
+        paid_surtax_cents=int(paid_surtax),
+        remaining_vat_cents=int(remaining_vat),
+        surtax_estimate_base_cents=int(surtax_estimate_base),
+        remaining_surtax_cents=int(remaining_surtax),
         estimated_surtax_cents=int(estimated_surtax),
         cash_profit_cents=int(cash_received - cash_paid),
         operating_profit_cents=int(operating_profit),

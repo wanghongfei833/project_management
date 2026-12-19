@@ -6148,6 +6148,11 @@ class TestMultiCompanyFinanceSuite:
         profit = project_profit_row(project)
         assert profit.output_tax_cents == 699_029
         assert profit.surtax_rate == Decimal("0.0350")
+        assert profit.paid_vat_cents == 436_893
+        assert profit.paid_surtax_cents == 15_291
+        assert profit.remaining_vat_cents == 262_136
+        assert profit.surtax_estimate_base_cents == 262_136
+        assert profit.remaining_surtax_cents == 9_175
         assert profit.estimated_surtax_cents == 24_466
         assert profit.operating_profit_cents == 23_276_505
         tax_position = project_tax_position(
@@ -6200,6 +6205,10 @@ class TestMultiCompanyFinanceSuite:
         assert "增值税已确认" in project_html
         assert "4,368.93" in project_html
         assert "152.91" in project_html
+        assert "已缴附加税" in project_html
+        assert "剩余收入估算附加税" in project_html
+        assert "2,621.36" in project_html
+        assert "91.75" in project_html
 
     def test_admin_fixes_legacy_vat_payment_links_income_and_display(self, client):
         seed = get_seed()

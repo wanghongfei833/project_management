@@ -41,8 +41,10 @@
       公户与资金池之间的划转只改变资金所在账户，不计收入、不计支出，也不改变项目利润。
       税费预留是管理口径，不会自动从账户扣款；只有财务在“税费申报与缴纳”中登记实际缴纳后，才会减少对应资金账户。
       <span class="d-block mt-1">
-        当前预计增值税 ¥{{ project_tax.estimated_vat_cents|money }}，预计附加税 ¥{{ project_tax.estimated_surtax_cents|money }}，
-        已归属缴纳 ¥{{ project_tax.total_paid_cents|money }}。
+        当前预计增值税 ¥{{ project_tax.estimated_vat_cents|money }}；
+        附加税合计 ¥{{ project_tax.estimated_surtax_cents|money }}
+        （其中已缴 ¥{{ project_tax.paid_surtax_cents|money }}、待预留 ¥{{ project_tax.surtax_reserve_cents|money }}）；
+        已归属缴纳合计 ¥{{ project_tax.total_paid_cents|money }}。
       </span>
     </div>
 

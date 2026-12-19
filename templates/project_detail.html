@@ -999,7 +999,7 @@
               </div>
             </div>
             <div class="small text-muted mt-3">
-              经营利润按已生效流水估算：不含税收入 − 计税成本 − 估算附加税；支出按财务实付金额统计。
+              经营利润按已生效流水估算：不含税收入 − 计税成本 − 附加税合计（已缴附加税 + 剩余收入估算）；支出按财务实付金额统计。
               企业所得税、股东分红个税在公司利润和分红页面继续核算。
             </div>
           </div>
@@ -1603,7 +1603,7 @@
             <div>
               当前口径：<strong>{{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}</strong>
               · 默认税率 <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong>
-              · 附加税合计率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
+              · 实际反推附加税率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
             </div>
             {% if project_profit.uninvoiced_income_cents > 0 %}
               <div class="text-warning-emphasis mt-1">
@@ -1644,7 +1644,7 @@
                 <tr>
                   <td class="calc-step">④ 减：项目计税成本</td>
                   <td class="calc-amount text-danger">− ¥ {{ project_profit.cost_ex_vat_cents|money }}</td>
-                  <td class="calc-note">可抵扣进项按未税金额，不可抵扣部分按含税金额</td>
+                  <td class="calc-note">普通经营支出；增值税缴款不放入成本，避免与②重复扣税</td>
                 </tr>
                 <tr class="calc-result">
                   <td class="calc-step">⑤ 项目毛利</td>
@@ -1652,14 +1652,30 @@
                   <td class="calc-note">③ − ④</td>
                 </tr>
                 <tr>
-                  <td class="calc-step">⑥ 减：估算附加税</td>
-                  <td class="calc-amount text-danger">− ¥ {{ project_profit.estimated_surtax_cents|money }}</td>
-                  <td class="calc-note">估算应纳增值税 ¥ {{ project_profit.vat_payable_cents|money }} × {{ (project_profit.surtax_rate * 100)|round(2) }}%</td>
+                  <td class="calc-step">⑥ 减：已缴附加税</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_profit.paid_surtax_cents|money }}</td>
+                  <td class="calc-note">
+                    {% if project_profit.paid_surtax_cents > 0 %}
+                      增值税缴款中已付款并闭环的城建/附加税，只扣一次
+                    {% else %}
+                      当前暂无已确认的附加税缴款
+                    {% endif %}
+                  </td>
+                </tr>
+                <tr>
+                  <td class="calc-step">⑦ 减：剩余收入估算附加税</td>
+                  <td class="calc-amount text-danger">− ¥ {{ project_profit.remaining_surtax_cents|money }}</td>
+                  <td class="calc-note">
+                    尚未覆盖的应纳增值税 ¥ {{ project_profit.surtax_estimate_base_cents|money }}
+                    × {{ (project_profit.surtax_rate * 100)|round(2) }}%
+                    （全项目估算 ¥ {{ project_profit.estimated_surtax_cents|money }}
+                    − 已缴 ¥ {{ project_profit.paid_surtax_cents|money }}）
+                  </td>
                 </tr>
                 <tr class="calc-final">
-                  <td class="calc-step">⑦ 项目估算营业利润</td>
+                  <td class="calc-step">⑧ 项目估算营业利润</td>
                   <td class="calc-amount">¥ {{ project_profit.operating_profit_cents|money }}</td>
-                  <td class="calc-note">⑤ − ⑥</td>
+                  <td class="calc-note">⑤ − ⑥ − ⑦</td>
                 </tr>
               </tbody>
             </table>
@@ -1687,6 +1703,12 @@
                 <tr>
                   <td>减：项目税费预留</td>
                   <td class="text-end text-danger">− ¥ {{ project_tax.total_reserve_cents|money }}</td>
+                </tr>
+                <tr>
+                  <td class="ps-4 small text-muted">其中：剩余增值税 / 剩余附加税</td>
+                  <td class="text-end small text-muted">
+                    ¥ {{ project_tax.vat_reserve_cents|money }} / ¥ {{ project_tax.surtax_reserve_cents|money }}
+                  </td>
                 </tr>
                 <tr class="fw-semibold">
                   <td>公户可分配</td>
@@ -1754,7 +1776,10 @@
           {% endif %}
 
           <div class="small text-muted mt-3">
-            说明：增值税通过①②完成价税分离并从含税收入中剥离，不会在⑤之后重复扣减；附加税按估算应纳增值税计算。
+            说明：增值税通过①②完成价税分离，不再放入成本重复扣减；附加税合计为
+            ¥ {{ project_profit.estimated_surtax_cents|money }}，其中已缴
+            ¥ {{ project_profit.paid_surtax_cents|money }}、剩余收入估算
+            ¥ {{ project_profit.remaining_surtax_cents|money }}。已关联缴款的收入不会再次估算同一笔附加税。
             企业所得税和分红个税属于公司层面，在公司利润与分红页面继续核算。
           </div>
         </div>
