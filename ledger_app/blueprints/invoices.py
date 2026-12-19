@@ -307,8 +307,15 @@ def invoice_edit(invoice_id: int):
     invoice = _invoice_in_company(invoice_id, company)
     if invoice is None:
         abort(404)
-    if invoice.status == "verified":
-        flash("已核验发票不能直接修改，请作废或红冲后重新登记", "warning")
+    if invoice.is_red or invoice.status in ("cancelled", "red_flushed"):
+        flash("红冲、已作废或已红冲销的发票不能直接修改", "warning")
+        return redirect(url_for("main.invoice_detail", invoice_id=invoice.id))
+    if invoice.status == "verified" and not is_admin():
+        flash(
+            "已核验发票只有 admin 可以直接修正；"
+            "其他账号请红冲后重新登记",
+            "warning",
+        )
         return redirect(url_for("main.invoice_detail", invoice_id=invoice.id))
     projects = _company_projects(company)
     form = InvoiceForm()
@@ -342,7 +349,39 @@ def invoice_edit(invoice_id: int):
         if duplicate is not None:
             flash(f"重复发票：已存在 {duplicate.invoice_number}", "danger")
             return render_template("invoice_form.html", form=form, company=company, invoice=invoice)
+        allocated_total = abs(invoice_allocated_cents(invoice))
+        _net, _tax, new_total = split_tax_amount(
+            abs(yuan_to_cents(form.total_yuan.data)),
+            normalize_tax_rate(form.tax_rate.data),
+            normalize_price_tax_mode(form.price_tax_mode.data),
+        )
+        new_total = abs(new_total)
+        if allocated_total > new_total:
+            flash(
+                f"已有归集金额 ¥{format_cents(allocated_total)}，"
+                f"不能把发票总金额改小到 ¥{format_cents(new_total)}；"
+                "请先解除部分归集",
+                "danger",
+            )
+            return render_template(
+                "invoice_form.html",
+                form=form,
+                company=company,
+                invoice=invoice,
+            )
+        was_verified = invoice.status == "verified"
         _apply_invoice_form(invoice, form, company, project)
+        changed_allocations = recalculate_invoice_allocations(invoice)
+        if was_verified and project is not None:
+            _log_project_activity(
+                int(project.id),
+                "invoice.admin_edit",
+                f"admin 修正已核验发票 {invoice.invoice_number}："
+                f"税率 {float(invoice.tax_rate) * 100:.2f}%，"
+                f"税额 ¥{format_cents(int(invoice.tax_amount_cents))}，"
+                f"同步重算 {changed_allocations} 条归集",
+                detail=f"invoice_id={invoice.id}",
+            )
         attached = save_invoice_attachments(invoice)
         db.session.commit()
         flash(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Callable
 
 from sqlalchemy import text
@@ -2241,6 +2242,64 @@ def _migration_0017_transaction_edit_invoice() -> None:
     db.session.commit()
 
 
+def _migration_0018_recalculate_invoice_allocations() -> None:
+    """按发票当前税额修复历史归集记录中的未税金额和税额。"""
+    if not (
+        _table_exists("invoices")
+        and _table_exists("invoice_allocations")
+    ):
+        return
+    rows = db.session.execute(
+        text(
+            """
+            SELECT
+              i.id AS invoice_id,
+              i.total_cents AS invoice_total,
+              i.tax_amount_cents AS invoice_tax,
+              a.id AS allocation_id,
+              a.total_cents AS allocation_total,
+              a.amount_excl_tax_cents AS current_net,
+              a.tax_amount_cents AS current_tax
+            FROM invoices i
+            JOIN invoice_allocations a ON a.invoice_id = i.id
+            ORDER BY a.id
+            """
+        )
+    ).mappings().all()
+    for row in rows:
+        invoice_total = int(row["invoice_total"] or 0)
+        allocation_total = int(row["allocation_total"] or 0)
+        if invoice_total == 0 or allocation_total == 0:
+            tax_cents = 0
+        else:
+            tax_cents = int(
+                (
+                    Decimal(int(row["invoice_tax"] or 0))
+                    * Decimal(allocation_total)
+                    / Decimal(invoice_total)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
+        net_cents = allocation_total - tax_cents
+        if (
+            int(row["current_tax"] or 0) != tax_cents
+            or int(row["current_net"] or 0) != net_cents
+        ):
+            db.session.execute(
+                text(
+                    "UPDATE invoice_allocations "
+                    "SET amount_excl_tax_cents = :net, "
+                    "tax_amount_cents = :tax "
+                    "WHERE id = :allocation_id"
+                ),
+                {
+                    "net": net_cents,
+                    "tax": tax_cents,
+                    "allocation_id": int(row["allocation_id"]),
+                },
+            )
+    db.session.commit()
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2294,6 +2353,11 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "0017",
         "流水修改申请携带发票变更",
         _migration_0017_transaction_edit_invoice,
+    ),
+    (
+        "0018",
+        "按发票当前税率修复历史归集税额",
+        _migration_0018_recalculate_invoice_allocations,
     ),
 ]
 

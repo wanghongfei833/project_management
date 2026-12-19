@@ -10,6 +10,11 @@
       </div>
       <h1 class="h4 mb-1">{{ '编辑发票' if invoice else '登记发票' }}</h1>
       <div class="text-muted small">当前公司：{{ company.name }}</div>
+      {% if invoice and invoice.status == 'verified' %}
+        <div class="alert alert-warning py-2 mt-2 mb-0 small">
+          当前发票已核验。admin 修正后会按新的税率和金额同步重算已有归集记录。
+        </div>
+      {% endif %}
     </div>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoices_list') }}">返回发票台账</a>
   </div>

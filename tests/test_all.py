@@ -4895,6 +4895,159 @@ class TestMultiCompanyFinanceSuite:
         assert "前往发票台账修改" in after_html
         assert 'id="edit_invoice_status"' not in after_html
 
+    def test_admin_edit_verified_invoice_recalculates_allocations(self, client):
+        seed = get_seed()
+        company = self._company(
+            "已核验发票修改公司",
+            "核验票修改",
+            taxpayer_type="general",
+            vat_rate="0.13",
+        )
+        project = self._project(
+            company.id, "已核验发票修改项目", seed["users"]["admin"]
+        )
+        _db.session.add(
+            CompanyUserRole(
+                company_id=company.id,
+                user_id=seed["users"]["wang"],
+                role="finance",
+            )
+        )
+        _db.session.commit()
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        client.post(
+            "/transactions/new",
+            data={
+                "project_id": project.id,
+                "type": "income",
+                "amount_yuan": "1060.00",
+                "occur_date": date.today().isoformat(),
+                "fund_account": FundAccount.PUBLIC.value,
+                "settled": "y",
+                "counterparty": "业主[甲方]",
+                "recipient_user_id": 0,
+                "note": "已核验发票修改测试",
+                "invoice_status": "done",
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "VERIFIED-EDIT-001",
+                "invoice_date": date.today().isoformat(),
+                "invoice_price_tax_mode": "inclusive",
+                "invoice_tax_rate": "0.13",
+                "invoice_amount_yuan": "1060.00",
+            },
+            follow_redirects=True,
+        )
+        tx = Transaction.query.filter_by(
+            project_id=project.id, type="income"
+        ).one()
+        client.post(
+            f"/transactions/{tx.id}/create-approve",
+            data={"approval_mode": "override"},
+            follow_redirects=True,
+        )
+        invoice = Invoice.query.filter_by(
+            company_id=company.id,
+            invoice_number="VERIFIED-EDIT-001",
+        ).one()
+        assert invoice.allocations[0].tax_amount_cents == 12_195
+
+        client.post(
+            f"/company/invoices/{invoice.id}/verify",
+            follow_redirects=True,
+        )
+        _db.session.refresh(invoice)
+        assert invoice.status == "verified"
+
+        # 普通财务账号仍不能修改已核验发票。
+        client.post("/logout")
+        login(client, "wang")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        denied = client.get(
+            f"/company/invoices/{invoice.id}/edit",
+            follow_redirects=True,
+        ).get_data(as_text=True)
+        assert "只有 admin 可以直接修正" in denied
+        _db.session.refresh(invoice)
+        assert invoice.tax_rate == Decimal("0.1300")
+
+        # admin 可以把已核验发票从 13% 修正为 6%，归集记录同步重算。
+        client.post("/logout")
+        login(client, "admin", "admin123!")
+        client.post(
+            "/companies/switch",
+            data={"company_id": company.id, "next": "/"},
+            follow_redirects=True,
+        )
+        edit_page = client.get(
+            f"/company/invoices/{invoice.id}/edit"
+        ).get_data(as_text=True)
+        assert "admin 修正后会按新的税率和金额同步重算" in edit_page
+        response = client.post(
+            f"/company/invoices/{invoice.id}/edit",
+            data={
+                "direction": "output",
+                "project_id": project.id,
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "VERIFIED-EDIT-001",
+                "issue_date": date.today().isoformat(),
+                "total_yuan": "1060.00",
+                "price_tax_mode": "inclusive",
+                "tax_rate": "0.06",
+                "is_deductible": "",
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        _db.session.refresh(invoice)
+        assert invoice.status == "verified"
+        assert invoice.tax_rate == Decimal("0.0600")
+        assert invoice.amount_excl_tax_cents == 100_000
+        assert invoice.tax_amount_cents == 6_000
+        assert invoice.total_cents == 106_000
+        allocation = InvoiceAllocation.query.filter_by(
+            invoice_id=invoice.id
+        ).one()
+        assert allocation.amount_excl_tax_cents == 100_000
+        assert allocation.tax_amount_cents == 6_000
+        assert allocation.total_cents == 106_000
+        report = company_profit_report(
+            company, start_date=date(date.today().year, 1, 1)
+        )
+        assert report.revenue_ex_vat_cents == 100_000
+        assert report.output_tax_cents == 6_000
+
+        # 新发票总额不能小于已经归集的金额。
+        too_small = client.post(
+            f"/company/invoices/{invoice.id}/edit",
+            data={
+                "direction": "output",
+                "project_id": project.id,
+                "invoice_type": "digital_general",
+                "invoice_code": "1100",
+                "invoice_number": "VERIFIED-EDIT-001",
+                "issue_date": date.today().isoformat(),
+                "total_yuan": "900.00",
+                "price_tax_mode": "inclusive",
+                "tax_rate": "0.06",
+                "is_deductible": "",
+            },
+            follow_redirects=True,
+        ).get_data(as_text=True)
+        assert "不能把发票总金额改小" in too_small
+        _db.session.refresh(invoice)
+        assert invoice.total_cents == 106_000
+
     def test_project_500k_uninvoiced_uses_tax_aware_estimate(self, client):
         seed = get_seed()
         company = self._company(

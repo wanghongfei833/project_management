@@ -262,6 +262,34 @@ def create_invoice_allocation(
     return allocation
 
 
+def recalculate_invoice_allocations(invoice: Invoice) -> int:
+    """按发票当前未税/税额重新拆分所有归集记录，保留每笔归集总额。"""
+    invoice_total = int(invoice.total_cents or 0)
+    invoice_tax = int(invoice.tax_amount_cents or 0)
+    changed = 0
+    for allocation in invoice.allocations:
+        allocation_total = int(allocation.total_cents or 0)
+        if invoice_total == 0 or allocation_total == 0:
+            tax_cents = 0
+        else:
+            tax_cents = int(
+                (
+                    Decimal(invoice_tax)
+                    * Decimal(allocation_total)
+                    / Decimal(invoice_total)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
+        net_cents = allocation_total - tax_cents
+        if (
+            int(allocation.tax_amount_cents or 0) != tax_cents
+            or int(allocation.amount_excl_tax_cents or 0) != net_cents
+        ):
+            allocation.tax_amount_cents = tax_cents
+            allocation.amount_excl_tax_cents = net_cents
+            changed += 1
+    return changed
+
+
 def valid_invoice_condition():
     """参与管理口径税额计算的发票状态（红票以负数参与）。"""
     return Invoice.status.in_(["pending", "verified", "red_flushed"])

@@ -44,7 +44,7 @@
     </div>
   </div>
   <div class="d-flex gap-2 flex-wrap">
-    {% if invoice.status != 'verified' and invoice.status != 'cancelled' and invoice.status != 'red_flushed' %}
+    {% if invoice.status == 'pending' or (invoice.status == 'verified' and is_admin and not invoice.is_red) %}
       <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.invoice_edit', invoice_id=invoice.id) }}">编辑</a>
     {% endif %}
     {% if invoice.status == 'pending' %}
