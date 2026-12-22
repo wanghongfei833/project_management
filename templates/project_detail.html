@@ -700,12 +700,16 @@
             <i class="bi bi-pencil-square me-1"></i>编辑项目
           </a>
         {% endif %}
-        {% if (is_admin and not project_is_closed) or (project_is_open and not end_req and (current_user.id in member_ids or is_admin)) %}
+        {% set leader_edit = current_user.id == project.leader_user_id and not project_is_closed %}
+        {% if leader_edit or (is_admin and not project_is_closed) or (project_is_open and not end_req and (current_user.id in member_ids or is_admin)) %}
           <div class="dropdown">
             <button class="btn btn-outline-light btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
               更多操作
             </button>
             <ul class="dropdown-menu dropdown-menu-end shadow">
+              {% if leader_edit %}
+                <li><a class="dropdown-item" href="{{ url_for('main.projects_edit', project_id=project.id) }}"><i class="bi bi-pencil-square me-2"></i>编辑项目</a></li>
+              {% endif %}
               {% if is_admin and not project_is_closed %}
                 <li><a class="dropdown-item" href="{{ url_for('main.project_adjust', project_id=project.id) }}"><i class="bi bi-plus-circle me-2"></i>追加应收</a></li>
               {% endif %}
@@ -1145,7 +1149,10 @@
     <div class="project-panel">
       <div class="project-panel-header flex-wrap">
         <div class="project-panel-title"><i class="bi bi-arrow-left-right"></i>流水明细</div>
-        <span class="project-badge gray">{{ tx_pagination.total }} 条记录</span>
+        <div class="d-flex flex-wrap align-items-center gap-3">
+          <strong class="text-danger">累计支出 ¥ {{ paid_cents|money }}</strong>
+          <span class="project-badge gray">{{ tx_pagination.total }} 条记录</span>
+        </div>
       </div>
       <div class="project-toolbar">
         <input id="project-tx-search" class="form-control form-control-sm project-search" type="search" placeholder="搜索对方、备注、人员…">
@@ -1304,7 +1311,9 @@
                 <td class="text-end">
                   {% if t.status == 'active' and not project_is_closed and current_user.id in member_ids %}
                     <div class="dropdown">
-                      <button class="btn btn-sm btn-outline-secondary py-0" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                      <button class="btn btn-sm btn-outline-secondary py-0" type="button" data-bs-toggle="dropdown"
+                              data-bs-config='{"popperConfig":{"strategy":"fixed"}}'
+                              aria-label="流水 #{{ t.id }} 操作" aria-expanded="false">
                         <i class="bi bi-three-dots"></i>
                       </button>
                       <ul class="dropdown-menu dropdown-menu-end shadow">
@@ -1666,11 +1675,41 @@
                   <td class="calc-step">④ 减：剩余税费预留</td>
                   <td class="calc-amount text-danger">− ¥ {{ project_tax.total_reserve_cents|money }}</td>
                   <td class="calc-note">
-                    尚未缴纳的税费<br>
-                    <span class="text-muted">
-                      增值税 ¥ {{ project_tax.vat_reserve_cents|money }}
-                      + 附加税 ¥ {{ project_tax.surtax_reserve_cents|money }}
-                    </span>
+                    {% set rows, extra_vat, extra_surtax = reserve_detail %}
+                    {% set rate = '%g'|format(project_profit.default_vat_rate * 100) ~ '%' %}
+                    {% set surcharge = '%g'|format(project_profit.surtax_rate * 100) ~ '%' %}
+                    {% if not project_tax.total_reserve_cents %}
+                      暂无待缴税费
+                    {% else %}
+                      <strong>待缴增值税 ¥ {{ project_tax.vat_reserve_cents|money }} + 附加税 ¥ {{ project_tax.surtax_reserve_cents|money }}</strong>
+                      {% for row in rows %}
+                        <div class="border-top mt-2 pt-2">
+                          <strong>{{ row.tx.occur_date }} · 收入 #{{ row.tx.id }} · 含税 ¥ {{ row.tx.amount_cents|money }}</strong>
+                          {% if row.vat %}
+                            {% for gross, tax_rate, amount in row.invoices %}
+                              {% set invoice_rate = '%g'|format(tax_rate * 100) ~ '%' %}
+                              <div>发票增值税 ¥ {{ amount|money }}（¥ {{ gross|money }} ÷ (1 + {{ invoice_rate }}) × {{ invoice_rate }}）</div>
+                            {% endfor %}
+                            {% if row.estimated %}
+                              <div>预估增值税 ¥ {{ row.estimated|money }}（¥ {{ row.unallocated|money }} ÷ (1 + {{ rate }}) × {{ rate }}）</div>
+                            {% endif %}
+                            {% if row.vat != row.output or (row.invoices and row.estimated) or row.invoices|length > 1 %}
+                              <div>抵扣及缴款后待缴增值税 ¥ {{ row.vat|money }}</div>
+                            {% endif %}
+                          {% endif %}
+                          {% if row.surtax %}
+                            <div>附加税 ¥ {{ row.full|money }}（¥ {{ row.base|money }} × {{ surcharge }}）{% if row.surtax != row.full %}，剩余 ¥ {{ row.surtax|money }}{% endif %}</div>
+                          {% endif %}
+                          <div class="fw-semibold text-danger">本笔预留 ¥ {{ (row.vat + row.surtax)|money }}</div>
+                        </div>
+                      {% endfor %}
+                      {% if extra_vat or extra_surtax %}
+                        <div class="border-top mt-2 pt-2">未分配到收入的项目差额 · 增值税 ¥ {{ extra_vat|money }} + 附加税 ¥ {{ extra_surtax|money }}</div>
+                      {% endif %}
+                      {% if rows %}
+                        <small>按收入估算，优先匹配已闭环缴款，其余抵扣及缴款按收入从早到晚冲减。附加税按累计金额四舍五入到分。</small>
+                      {% endif %}
+                    {% endif %}
                   </td>
                 </tr>
                 <tr><td>⑤ 减：未付外包</td><td class="calc-amount text-danger">− ¥ {{plan.reserve|money}}</td><td>已含流程中未付款，不重复扣除</td></tr>

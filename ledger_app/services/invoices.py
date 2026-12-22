@@ -296,7 +296,7 @@ def valid_invoice_condition():
 
 
 def tax_allocations_by_transaction(
-    company_id: int, transaction_ids
+    company_id: int, transaction_ids, *, output_details=None
 ) -> dict[int, dict[str, int]]:
     ids = {int(tid) for tid in transaction_ids if tid}
     result: dict[int, dict[str, int]] = {
@@ -346,6 +346,10 @@ def tax_allocations_by_transaction(
                 )
             entry["input_allocated"] += int(allocation.total_cents or 0)
         else:
+            if output_details is not None:
+                output_details.setdefault(tid, []).append(
+                    (allocation.total_cents, invoice.tax_rate, allocation.tax_amount_cents)
+                )
             entry["output_net"] += int(allocation.amount_excl_tax_cents or 0)
             entry["output_tax"] += int(allocation.tax_amount_cents or 0)
             entry["output_allocated"] += int(allocation.total_cents or 0)

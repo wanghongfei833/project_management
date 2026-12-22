@@ -317,6 +317,39 @@ class TestDashboard:
         assert f'/projects/{seed["projects"]["A"]}/edit' not in html
         assert ">操作<" not in html
 
+    def test_project_leader_edits_only_project_details(self, client):
+        seed = get_seed()
+        project = Project(
+            name="Leader edit fixture", expected_income_cents=100000,
+            leader_user_id=seed["users"]["wang"], status="open",
+            planned_start_date=date(2026, 1, 1), planned_end_date=date(2026, 12, 31),
+        )
+        _db.session.add(project)
+        _db.session.flush()
+        for user in ("admin", "wang", "si"):
+            _db.session.add(ProjectMember(project_id=project.id, user_id=seed["users"][user]))
+        _db.session.commit()
+        url = f"/projects/{project.id}"
+        login(client, "wang")
+        detail = client.get(url).get_data(as_text=True)
+        assert f'href="{url}/edit"' in detail
+        assert "累计支出 ¥ 0.00" in detail
+        form = client.get(url + "/edit").get_data(as_text=True)
+        assert 'name="expected_income_yuan"' in form
+        assert 'name="member_user_ids"' not in form
+        client.post(url + "/edit", data={
+            "name": "Updated project", "expected_income_yuan": "123456",
+            "planned_start_date": "2026-01-01", "planned_end_date": "2026-12-31",
+            "broker_fee_mode": "fixed", "broker_fixed_fee_yuan": "5000",
+            "broker_fee_direction": "we_pay_separate", "referral_ratio_percent": "0",
+            "status": "completed", "leader_user_id": seed["users"]["si"],
+        })
+        _db.session.refresh(project)
+        assert project.expected_income_cents == 12345600
+        assert project.leader_user_id == seed["users"]["wang"]
+        assert project.status == "open"
+        assert ProjectMember.query.filter_by(project_id=project.id).count() == 3
+
     def test_unpaid_top10_uses_root_projects_without_duplicate_children(self, client):
         login(client, "admin", "admin123!")
         rv = client.get("/")
@@ -6044,6 +6077,9 @@ class TestMultiCompanyFinanceSuite:
             "90000.00", "SMALL-90K-03"
         )
 
+        html = client.get(f"/projects/{project.id}").get_data(as_text=True)
+        assert html.count("本笔预留 ¥") == 2
+
         # 收入未填写发票时，服务端强制保存为待开票收入。
         new_form = client.get("/transactions/new").get_data(as_text=True)
         assert 'id="uninvoicedIncomeModal"' in new_form
@@ -6179,6 +6215,17 @@ class TestMultiCompanyFinanceSuite:
         funds = project_fund_balances([project.id])
         assert funds.public_cents == 23_547_816
         assert funds.total_cents - tax_position.total_reserve_cents == 23_276_505
+
+        def reserve_html():
+            html = client.get(f"/projects/{project.id}").get_data(as_text=True)
+            return html.split("④ 减：剩余税费预留")[1].split("⑤ 减：未付外包")[0]
+
+        detail = reserve_html()
+        assert f"收入 #{income_150.id} " not in detail
+        assert f"收入 #{income_90.id} " in detail
+        assert "发票增值税 ¥ 2,621.36（¥ 90,000.00 ÷ (1 + 3%) × 3%）" in detail
+        assert "附加税 ¥ 91.75（¥ 2,621.36 × 3.5%）" in detail
+        assert "本笔预留 ¥ 2,713.11" in detail
 
         # 同一笔收入不能重复关联新的增值税缴款。
         client.post(

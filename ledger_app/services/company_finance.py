@@ -198,6 +198,7 @@ def _project_profit_row(
     dividend_tax_rate: Decimal,
     input_vat_deductible: bool,
     corporate_rate: Decimal = Decimal(0),
+    income_taxes=None,
 ) -> ProjectProfitRow:
     gross_revenue = 0
     revenue_ex_vat = 0
@@ -260,6 +261,7 @@ def _project_profit_row(
             allocated_output += out_alloc
             output_tax += out_tax
             unallocated = max(gross - out_alloc, 0)
+            estimated_tax = 0
             if unallocated > 0 and default_vat_rate > 0:
                 estimated_tax = unallocated - _round_money(
                     Decimal(unallocated) / (Decimal("1") + default_vat_rate)
@@ -268,6 +270,12 @@ def _project_profit_row(
                 revenue_ex_vat += out_net + unallocated - estimated_tax
             else:
                 revenue_ex_vat += out_net + unallocated
+            if income_taxes is not None and out_tax + estimated_tax > 0:
+                income_taxes.append(dict(
+                    tx=tx,
+                    unallocated=unallocated, estimated=estimated_tax,
+                    output=out_tax + estimated_tax,
+                ))
             if tx.settled:
                 cash_received += gross
         elif tx.type == TransactionType.EXPENSE.value:
@@ -344,6 +352,7 @@ def project_profit_row(
     *,
     start_date: date | None = None,
     end_date: date | None = None,
+    income_taxes=None,
 ) -> ProjectProfitRow:
     """按当前公司税务档案实时计算单个项目的税务口径利润。"""
     company = project.company
@@ -375,13 +384,16 @@ def project_profit_row(
     transactions = query.order_by(
         Transaction.occur_date.asc(), Transaction.id.asc()
     ).all()
+    output_details = {} if income_taxes is not None else None
     tax_by_tx = tax_allocations_by_transaction(
-        int(company.id), [int(tx.id) for tx in transactions]
+        int(company.id), [int(tx.id) for tx in transactions],
+        output_details=output_details,
     )
-    return _project_profit_row(
+    profit = _project_profit_row(
         project,
         transactions,
         tax_by_tx,
+        income_taxes=income_taxes,
         taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
         surtax_rate=surtax_rate,
         corporate_rate=Decimal(profile.corporate_income_tax_rate or 0),
@@ -392,6 +404,10 @@ def project_profit_row(
             and (profile.taxpayer_type or company.taxpayer_type) == "general"
         ),
     )
+    if income_taxes is not None:
+        for income in income_taxes:
+            income["invoices"] = output_details.get(income["tx"].id, [])
+    return profit
 
 
 def company_profit_report(

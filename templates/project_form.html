@@ -3,6 +3,7 @@
 {% block content %}
   <h1 class="h4 mb-3">{{ '编辑项目' if mode=='edit' else '新建项目' }}</h1>
 
+  {% set leader_edit = mode == "edit" and not is_admin %}
   <form method="post" class="card" id="projectFields">
     <div class="card-body">
       {{ form.hidden_tag() }}
@@ -26,6 +27,7 @@
         {% endif %}
       {% endif %}
 
+      {% if not leader_edit %}
       <div class="mb-3" id="dividend_field_wrap" style="display: none;">
         <label class="form-label">允许分红</label>
         {{ form.can_dividend(class="form-select") }}
@@ -40,6 +42,7 @@
         <div class="form-text">负责人会自动加入项目成员。</div>
       </div>
 
+      {% endif %}
       {% if mode=='edit' %}
         <div class="row g-3 mb-1">
           <div class="col-md-6">
@@ -99,6 +102,7 @@
         {{ form.broker_fixed_fee_yuan(class="form-control", id="broker_fixed_fee_yuan") }}
         <div class="form-text" id="broker_fixed_fee_hint">固定金额模式填写；「我方另付」时表示项目总中介费用（不超过合同全额）。</div>
       </div>
+      {% if not leader_edit %}
       <div class="mb-3">
         <label class="form-label">状态</label>
         {{ form.status(class="form-select") }}
@@ -127,6 +131,7 @@
         <div class="form-text">管理员账号必须在项目内（不可取消勾选）。负责人管理付款、到账和回单。</div>
         {% include "_sharing.html" %}
       </div>
+      {% endif %}
 
       <div class="mb-3">
         <label class="form-label">备注</label>

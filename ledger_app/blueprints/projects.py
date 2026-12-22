@@ -1,9 +1,52 @@
 """projects.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
+from ..services.company_finance import _round_money
 from ..services.sharing import settlement, update_policy, policy, split
 from ._common import *  # noqa: F401,F403
 
 from ..services.payments import can_pay_for_project
 
+
+
+def _reserve_detail(project, profit, tax, incomes):
+    if not tax.total_reserve_cents:
+        return [], 0, 0
+
+    linked = {
+        income_id for (income_id,) in db.session.query(
+            VatPaymentIncomeLink.income_transaction_id
+        ).join(Transaction, Transaction.id == VatPaymentIncomeLink.tax_transaction_id)
+        .filter(
+            Transaction.project_id == project.id,
+            Transaction.type == TransactionType.EXPENSE.value,
+            Transaction.status == "active",
+            Transaction.is_void.is_(False),
+            Transaction.is_vat_payment.is_(True),
+            Transaction.settled.is_(True),
+            Transaction.payment_status == "closed",
+        )
+    }
+    # 优先排除已关联缴款的收入。项目级抵扣及未指定的缴款按时间先后冲减。
+    vat_left = min(tax.vat_reserve_cents, max(profit.vat_payable_cents - tax.paid_vat_cents, 0))
+    extra_vat = tax.vat_reserve_cents - vat_left
+    surtax_left = min(tax.surtax_reserve_cents, max(profit.estimated_surtax_cents - tax.paid_surtax_cents, 0))
+    extra_surtax = tax.surtax_reserve_cents - surtax_left
+    base_left = profit.surtax_estimate_base_cents
+    rows = []
+    for income in reversed(incomes):
+        if income["tx"].id in linked:
+            continue
+        vat = min(vat_left, income["output"])
+        base = min(base_left, income["output"])
+        # 按累计税额之差分配，避免逐笔四舍五入造成分差。
+        before = _round_money(base_left * profit.surtax_rate)
+        base_left -= base
+        after = _round_money(base_left * profit.surtax_rate)
+        surtax = min(surtax_left, int(before - after))
+        if vat or surtax:
+            rows.append(dict(income, vat=vat, base=base, surtax=surtax, full=int(before-after)))
+            vat_left -= vat
+            surtax_left -= surtax
+    return list(reversed(rows)), vat_left + extra_vat, surtax_left + extra_surtax
 
 
 @bp.get("/projects")
@@ -201,50 +244,43 @@ def projects_new():
 @bp.route("/projects/<int:project_id>/edit", methods=["GET", "POST"])
 @login_required
 def projects_edit(project_id: int):
-    if not is_admin():
-        flash("无权限", "danger")
-        return redirect(url_for("main.project_detail", project_id=project_id))
-
     p = db.session.get(Project, project_id)
     if not p:
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    leader_edit = not is_admin()
+    if leader_edit and (
+        p.leader_user_id != current_user.id or not _can_view_project(current_user.id, p.id)
+    ):
+        flash("无权限", "danger")
+        return redirect(url_for("main.project_detail", project_id=p.id))
     if p.status == "closed":
         flash("项目已清算关闭，资料为只读状态", "warning")
         return redirect(url_for("main.project_detail", project_id=p.id))
 
     form = ProjectForm()
-    users = company_accessible_users(int(p.company_id)) if p.company_id else User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
+    if leader_edit:
+        users = [current_user]
+        if request.method == "POST":
+            data = request.form.copy()
+            data["leader_user_id"] = str(current_user.id)
+            data["status"] = "completed" if p.status == "ended" else p.status
+            data["can_dividend"] = "1" if p.can_dividend else "2"
+            data["parent_project_id"] = "0"
+            data.poplist("member_user_ids")
+            form = ProjectForm(formdata=data)
+    else:
+        users = company_accessible_users(int(p.company_id)) if p.company_id else User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
     form.member_user_ids.choices = [(u.id, u.username) for u in users]
     form.leader_user_id.choices = [(u.id, u.username) for u in users]
-    # 父项目选择：当前项目及其子项目不可选
-    # 父项目候选：排除自身和所有子孙项目（防环形引用）
-    sub_ids = _collect_all_sub_project_ids(p.id)
-    sub_ids.add(p.id)
-    company_id = int(p.company_id) if p.company_id else active_company_id()
-    parent_candidates = [
-        item
-        for item in company_projects(company_id)
-        if item.status == "open" and int(item.id) not in sub_ids
-    ]
-    parent_members_map = {
-        int(pp.id): [int(pm.user_id) for pm in ProjectMember.query.filter_by(project_id=pp.id).all()]
-        for pp in parent_candidates
-    }
+    parent_candidates = []
+    parent_members_map = {}
     admin_user_ids = {
         int(u.id) for u in users if u.role == Role.ADMIN.value
     }
     # 设置父项目下拉选项（必须在 validate_on_submit 之前）
     form.parent_project_id.choices = [(0, "（无——独立项目）")] + [(pp.id, pp.name) for pp in parent_candidates]
-    # 计算父项目成员 ID
-    def _get_parent_member_ids():
-        pid = form.parent_project_id.data or p.parent_project_id
-        if pid and pid != 0:
-            pp = db.session.get(Project, int(pid))
-            if pp:
-                return {int(pm.user_id) for pm in ProjectMember.query.filter_by(project_id=pp.id).all()}
-        return set()
-    parent_member_ids = _get_parent_member_ids()
+    parent_member_ids = set()
 
     if request.method == "GET":
         form.name.data = p.name
@@ -269,7 +305,7 @@ def projects_edit(project_id: int):
             "completed" if p.status == "ended" else p.status
         )
         form.note.data = p.note or ""
-        form.parent_project_id.data = p.parent_project_id or 0
+        form.parent_project_id.data = 0
         form.can_dividend.data = 1 if p.can_dividend else 0
         current_members = ProjectMember.query.filter_by(project_id=p.id).all()
         form.member_user_ids.data = [m.user_id for m in current_members]
@@ -311,16 +347,20 @@ def projects_edit(project_id: int):
 
         old_leader_id = p.leader_user_id
         p.name = name
-        p.leader_user_id = int(form.leader_user_id.data)
         p.expected_income_cents = yuan_to_cents(form.expected_income_yuan.data)
         p.referral_ratio = ratio
         p.broker_fee_mode = mode
         p.broker_fee_direction = direction
         p.broker_fixed_fee_cents = int(fixed_cents)
-        _apply_project_status(p, form.status.data)
         p.note = form.note.data or None
-        # 项目编辑不再修改父子关系，统一由内置 admin 的隐藏关联页面管理。
-        p.parent_project_id = None
+        if leader_edit:
+            _log_project_activity(p.id, "project.update", "负责人编辑项目资料")
+            db.session.commit()
+            flash("项目已更新", "success")
+            return redirect(url_for("main.project_detail", project_id=p.id))
+
+        p.leader_user_id = int(form.leader_user_id.data)
+        _apply_project_status(p, form.status.data)
         p.can_dividend = form.can_dividend.data == 1
 
         new_member_ids = set(form.member_user_ids.data or [])
@@ -356,8 +396,6 @@ def projects_edit(project_id: int):
         db.session.commit()
         flash("项目已更新", "success")
         return redirect(url_for("main.project_detail", project_id=p.id))
-
-    parent_member_ids = _get_parent_member_ids()
 
     return render_template(
         "project_form.html",
@@ -892,7 +930,8 @@ def project_detail(project_id: int):
         or 0
     )
     expected_total_cents = int(link_summary.total_receivable_cents)
-    project_profit = project_profit_row(p)
+    income_taxes = []
+    project_profit = project_profit_row(p, income_taxes=income_taxes)
     project_tax = project_tax_position(p, project_profit=project_profit)
     plan = settlement(p, project_tax, fund_balances, outsourcing_summary)
     public_distributable_cents = plan.public
@@ -1168,6 +1207,7 @@ def project_detail(project_id: int):
         finance=finance,
         project_profit=project_profit,
         project_tax=project_tax,
+        reserve_detail=_reserve_detail(p, project_profit, project_tax, income_taxes),
         plan=plan, equal_distribution=equal_distribution,
         public_distributable_cents=int(public_distributable_cents),
         pool_distributable_cents=int(pool_distributable_cents),
