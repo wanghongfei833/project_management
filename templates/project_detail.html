@@ -204,7 +204,7 @@
     background: #fff;
     box-shadow: 0 4px 16px rgba(23, 32, 51, .045);
   }
-  .project-kpi.is-amber{background:#fffbf2;border-color:#f1dfb5}
+  .project-kpi.is-amber{grid-column:1/-1;background:#fffbf2;border-color:#f1dfb5}
   .project-kpi .profit-detail-btn{flex-shrink:0;white-space:nowrap;font-size:12px;min-height:28px}
   .project-hero-actions .btn-outline-light{border-color:#ffffff6b}
   .project-hero-actions .btn-success{background:#0a796d;border-color:#58b0a5}
@@ -637,9 +637,6 @@
     .project-kpi-grid .project-kpi{padding:12px}
     .project-kpi-grid .project-kpi-label{font-size:12px}
     .project-kpi-grid .project-kpi-value{font-size:clamp(14px,4.1vw,18px)}
-    .project-kpi-grid .project-kpi.is-amber{grid-column:1/-1}
-    .project-kpi-grid .project-kpi:nth-child(3){grid-column:1/-1;min-height:auto;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px}
-    .project-kpi-grid .project-kpi:nth-child(3) .project-kpi-value{margin:0}
     .project-kpi .profit-detail-btn{min-height:32px}
     .project-workspace .profit-calc-table tr{display:grid;grid-template-columns:1fr auto}
     .project-workspace .profit-calc-table td{width:auto;text-align:left}
@@ -869,6 +866,11 @@
             <div class="project-kpi-label">我方未收净额</div>
             <div class="project-kpi-value">¥ {{ remaining_net_cash_cents|money }}</div>
             <div class="project-kpi-note">客户侧剩余应收 ¥ {{ remaining_gross_cents|money }}</div>
+          </div>
+          <div class="project-kpi is-red">
+            <div class="project-kpi-label">总支出</div>
+            <div class="project-kpi-value">¥ {{ paid_cents|money }}</div>
+            <div class="project-kpi-note">本项目累计已付款</div>
           </div>
           <div class="project-kpi is-amber">
             <div class="d-flex align-items-center justify-content-between gap-2">
