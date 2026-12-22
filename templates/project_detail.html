@@ -682,7 +682,7 @@
         </div>
       </div>
       <div class="project-hero-actions">
-        {% if is_admin and (project_is_settling or project.status=="open") and project.can_dividend %}
+        {% if (is_admin or current_user.id == project.leader_user_id) and (project_is_settling or project.status=="open") and project.can_dividend %}
           <a class="btn btn-success btn-sm" href="{{ url_for('main.project_dividend_page', project_id=project.id) }}">
             <i class="bi bi-cash-coin me-1"></i>{{ "登记预领" if project.status=="open" else "分红管理" }}
           </a>

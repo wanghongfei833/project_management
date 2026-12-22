@@ -864,6 +864,67 @@ class TestDividend:
         rv = client.get(f"/projects/{seed['projects']['A2']}/dividend")
         assert rv.status_code == 200
 
+    def test_leader_can_manage_dividend(self, client):
+        seed = get_seed()
+        leader_id = seed["users"]["wang"]
+        member_id = seed["users"]["si"]
+        p = Project(
+            name="LeaderDividend",
+            company_id=seed["companies"]["A"],
+            expected_income_cents=0,
+            status="open",
+            can_dividend=True,
+            leader_user_id=leader_id,
+            planned_start_date=date.today(),
+            planned_end_date=date.today(),
+        )
+        _db.session.add(p)
+        _db.session.flush()
+        _db.session.add_all([
+            ProjectMember(project_id=p.id, user_id=leader_id),
+            ProjectMember(project_id=p.id, user_id=member_id),
+            Transaction(
+                project_id=p.id,
+                company_id=seed["companies"]["A"],
+                status="active",
+                type="income",
+                amount_cents=100000,
+                occur_date=date.today(),
+                settled=True,
+                created_by_user_id=leader_id,
+            ),
+        ])
+        _db.session.commit()
+        url = f"/projects/{p.id}/dividend"
+        try:
+            login(client, "si")
+            assert client.get(url).status_code == 302
+            client.post("/logout")
+
+            login(client, "wang")
+            detail = client.get(f"/projects/{p.id}").get_data(as_text=True)
+            assert f'href="{url}"' in detail
+            assert client.get(url).status_code == 200
+            rv = client.post(url, data={
+                f"amount_{member_id}": "100",
+                "advance": "yes",
+                "fund_account": "public",
+            })
+            assert rv.status_code == 302
+            tx = Transaction.query.filter_by(
+                project_id=p.id, note="[DIVIDEND] 阶段预领给 1 人"
+            ).one_or_none()
+            assert tx is not None
+            assert tx.amount_cents == 10000
+        finally:
+            _db.session.rollback()
+            ProjectDividendDistribution.query.filter_by(project_id=p.id).delete()
+            Transaction.query.filter_by(project_id=p.id).delete()
+            ProjectMember.query.filter_by(project_id=p.id).delete()
+            ProjectActivityLog.query.filter_by(project_id=p.id).delete()
+            _db.session.delete(p)
+            _db.session.commit()
+
 
 class TestDelete:
     def test_admin_delete_project(self, client):

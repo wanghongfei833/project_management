@@ -4,18 +4,21 @@ from ..services.companies import project_in_active_company
 from ._common import *  # noqa: F401,F403
 
 
+def _can_manage_dividend(project) -> bool:
+    """管理员或本项目负责人可以办理预领、确认目标与分红。"""
+    return is_admin() or int(project.leader_user_id or 0) == int(current_user.id)
+
 
 @bp.route("/projects/<int:project_id>/dividend", methods=["GET"])
 @login_required
 def project_dividend_page(project_id: int):
-    if not is_admin():
-        flash("无权限", "danger")
-        return redirect(url_for("main.project_detail", project_id=project_id))
-
     p = db.session.get(Project, project_id)
     if not p or not project_in_active_company(p):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if not _can_manage_dividend(p):
+        flash("无权限", "danger")
+        return redirect(url_for("main.project_detail", project_id=project_id))
 
     if p.status != "open" and not is_project_settling(p):
         flash("当前状态不能结算", "warning")
@@ -61,14 +64,13 @@ def project_dividend_page(project_id: int):
 @bp.post("/projects/<int:project_id>/dividend")
 @login_required
 def project_dividend_post(project_id: int):
-    if not is_admin():
-        flash("无权限", "danger")
-        return redirect(url_for("main.project_detail", project_id=project_id))
-
     p = db.session.get(Project, project_id)
     if not p or not project_in_active_company(p):
         flash("项目不存在", "warning")
         return redirect(url_for("main.projects_list"))
+    if not _can_manage_dividend(p):
+        flash("无权限", "danger")
+        return redirect(url_for("main.project_detail", project_id=project_id))
 
     if p.status != "open" and not is_project_settling(p):
         flash("当前状态不能结算", "warning")
