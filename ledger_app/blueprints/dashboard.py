@@ -155,8 +155,10 @@ def dashboard():
         # 已终止项目：计算分红数据
         div_paid = 0
         div_remaining = 0
+        dividend_safe = 0
         if p.status != "closed":
             plan = settlement(p)
+            dividend_safe = plan.safe
             tax_total += plan.tax
             reserve_total += plan.reserve
             if p.can_dividend:
@@ -165,6 +167,8 @@ def dashboard():
             dm = dividend_metrics(p.id, received_net_cents=int(fin["received_net_cents"]))
             div_paid = dm.paid_cents
             div_remaining = plan.safe if p.status!="closed" else 0
+        elif p.status == "open" and p.can_dividend:
+            div_paid = sum(plan.paid.values())
 
         row = {
             "project": p, "own_net": own_net,
@@ -179,6 +183,7 @@ def dashboard():
             "finance": fin,
             "dividend_paid": div_paid,
             "dividend_remaining": div_remaining,
+            "dividend_safe": dividend_safe if p.can_dividend else 0,
             "has_linked_projects": bool(link_summary.children),
         }
         if p.status == "open":
@@ -188,6 +193,28 @@ def dashboard():
 
     # 已终止项目：按"还有未分红"置顶
     ended_rows.sort(key=lambda r: (0 if r["dividend_remaining"] > 0 else 1, r["project"].id or 0), reverse=True)
+
+    dividend_projects = []
+    for row in active_rows + ended_rows:
+        project = row["project"]
+        if (
+            project.can_dividend
+            and project.status != "closed"
+            and row["dividend_safe"] > 0
+        ):
+            dividend_projects.append({
+                "project": project,
+                "safe_cents": int(row["dividend_safe"]),
+                "paid_cents": int(row["dividend_paid"]),
+                "can_manage": (
+                    is_admin()
+                    or int(project.leader_user_id or 0) == int(current_user.id)
+                ),
+            })
+    dividend_projects.sort(
+        key=lambda item: (item["safe_cents"], int(item["project"].id)),
+        reverse=True,
+    )
 
     # 汇总已终止项目财务
     ended_total_income = sum(r["own_net"] for r in ended_rows)
@@ -269,6 +296,7 @@ def dashboard():
         active_count=active_count,
         ended_count=ended_count,
         ended_rows=ended_rows,
+        dividend_projects=dividend_projects,
         ended_total_income=ended_total_income,
         ended_total_expense=ended_total_expense,
         ended_total_profit=ended_total_profit,

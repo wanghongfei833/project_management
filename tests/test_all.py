@@ -350,6 +350,69 @@ class TestDashboard:
         assert project.status == "open"
         assert ProjectMember.query.filter_by(project_id=project.id).count() == 3
 
+    def test_dashboard_lists_distributable_projects(self, client):
+        seed = get_seed()
+        leader_id = seed["users"]["wang"]
+        member_id = seed["users"]["si"]
+        projects = {}
+        for name, can_dividend, with_income in (
+            ("DivListProject", True, True),
+            ("DivListDisabled", False, True),
+            ("DivListEmpty", True, False),
+        ):
+            project = Project(
+                name=name,
+                company_id=seed["companies"]["A"],
+                expected_income_cents=0,
+                status="open",
+                can_dividend=can_dividend,
+                leader_user_id=leader_id,
+                planned_start_date=date.today(),
+                planned_end_date=date.today(),
+            )
+            _db.session.add(project)
+            _db.session.flush()
+            _db.session.add_all([
+                ProjectMember(project_id=project.id, user_id=leader_id),
+                ProjectMember(project_id=project.id, user_id=member_id),
+            ])
+            if with_income:
+                _db.session.add(Transaction(
+                    project_id=project.id,
+                    company_id=seed["companies"]["A"],
+                    status="active",
+                    type="income",
+                    amount_cents=100000,
+                    occur_date=date.today(),
+                    settled=True,
+                    created_by_user_id=leader_id,
+                ))
+            projects[name] = project
+        _db.session.commit()
+        try:
+            login(client, "admin", "admin123!")
+            html = client.get("/").get_data(as_text=True)
+            section = html.split('id="dividends"', 1)[1].split('id="collection"', 1)[0]
+            assert "DivListProject" in section
+            assert f'href="/projects/{projects["DivListProject"].id}/dividend"' in section
+            assert "DivListDisabled" not in section
+            assert "DivListEmpty" not in section
+
+            client.post("/logout")
+            login(client, "si")
+            html = client.get("/").get_data(as_text=True)
+            section = html.split('id="dividends"', 1)[1].split('id="collection"', 1)[0]
+            assert "DivListProject" in section
+            assert f'href="/projects/{projects["DivListProject"].id}/dividend"' not in section
+            assert "仅负责人/管理员可办理" in section
+        finally:
+            _db.session.rollback()
+            for project in projects.values():
+                Transaction.query.filter_by(project_id=project.id).delete()
+                ProjectMember.query.filter_by(project_id=project.id).delete()
+                _db.session.delete(project)
+            _db.session.commit()
+
     def test_unpaid_top10_uses_root_projects_without_duplicate_children(self, client):
         login(client, "admin", "admin123!")
         rv = client.get("/")

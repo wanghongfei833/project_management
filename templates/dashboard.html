@@ -309,6 +309,7 @@
   .dashboard-project-row.is-clickable:hover .dashboard-project-name { color: var(--dash-primary); }
   .dashboard-project-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: .35rem;
     min-height: 20px;
@@ -323,6 +324,7 @@
     gap: .9rem;
   }
   .dashboard-project-metrics.is-three { grid-template-columns: repeat(3, minmax(105px, 1fr)); }
+  .dashboard-project-metrics.is-two { grid-template-columns: repeat(2, minmax(105px, 1fr)); }
   .dashboard-project-metric { min-width: 0; }
   .dashboard-project-metric .label {
     display: block;
@@ -496,6 +498,7 @@
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
     .dashboard-project-metrics.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .dashboard-project-metrics.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 767.98px) {
     .dashboard-kpis, .dashboard-ended-summary { grid-template-columns: 1fr; }
@@ -586,7 +589,10 @@
       <div class="reserve-foot">
         <details><summary>未关闭项目 · 计算范围</summary>
         按各项目独立账户核算，未抵销项目间的资金缺口。可分配合计只包含启用分红的项目。</details>
-        <a href="{{ url_for('main.personal_earnings',view='expected') }}">个人收益 <i class="bi bi-arrow-up-right"></i></a>
+        <span class="d-flex gap-3">
+          {% if dividend_projects %}<a href="#dividends">可分红项目 <i class="bi bi-arrow-down"></i></a>{% endif %}
+          <a href="{{ url_for('main.personal_earnings',view='expected') }}">个人收益 <i class="bi bi-arrow-up-right"></i></a>
+        </span>
       </div>
     </div>
   <div class="dashboard-kpis">
@@ -705,6 +711,57 @@
       <div id="dashboard-project-no-match" class="dashboard-empty d-none">没有找到匹配的项目</div>
     </div>
   </div>
+
+  {% if dividend_projects %}
+    <div id="dividends" class="dashboard-section-head">
+      <div>
+        <h2><i class="bi bi-cash-coin me-1"></i>可分红项目 <span class="dashboard-badge green">{{ dividend_projects|length }}</span></h2>
+        <p>仅列出当前安全可分金额大于 0 的项目；进行中项目可登记预领，待清算项目按累计应得补差。</p>
+      </div>
+      <a href="#ongoing" class="small">查看进行中项目 ↑</a>
+    </div>
+    <div class="dashboard-table-card">
+      <div class="dashboard-project-list">
+        {% for item in dividend_projects %}
+          {% set p = item.project %}
+          <a class="dashboard-project-row is-clickable"
+             href="{{ url_for('main.project_dividend_page', project_id=p.id) if item.can_manage else url_for('main.project_detail', project_id=p.id) }}"
+             aria-label="{{ '办理分红' if item.can_manage else '查看项目' }} {{ p.name }}">
+            <div class="dashboard-project-identity">
+              <span class="dashboard-project-icon"><i class="bi bi-cash-coin"></i></span>
+              <div class="dashboard-project-name-wrap">
+                <div class="dashboard-project-name">{{ p.name }}</div>
+                <div class="dashboard-project-meta">
+                  <span class="dashboard-badge {{ 'green' if p.status == 'open' else 'amber' }}">{{ project_status_label(p.status) }}</span>
+                  {% if p.status == 'open' %}
+                    <span>可登记预领</span>
+                  {% else %}
+                    <span>按累计应得补差</span>
+                  {% endif %}
+                  {% if not item.can_manage %}
+                    <span class="dashboard-badge gray"><i class="bi bi-lock me-1"></i>仅负责人/管理员可办理</span>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+            <div class="dashboard-project-metrics is-two">
+              <div class="dashboard-project-metric">
+                <span class="label">当前安全可分</span>
+                <span class="value text-success">¥ {{ item.safe_cents|money }}</span>
+              </div>
+              <div class="dashboard-project-metric">
+                <span class="label">累计已领</span>
+                <span class="value">¥ {{ item.paid_cents|money }}</span>
+              </div>
+            </div>
+            <div class="dashboard-project-chevron">
+              <i class="bi bi-{{ 'arrow-right' if item.can_manage else 'info-circle' }}"></i>
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
 
   {% if ended_rows %}
     <div class="dashboard-ended">
