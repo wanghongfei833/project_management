@@ -58,7 +58,11 @@ def dividend_metrics(project_id: int, *, received_net_cents: int) -> DividendMet
         db.session.query(
             db.func.coalesce(db.func.sum(ProjectDividendDistribution.amount_cents), 0)
         )
-        .filter(ProjectDividendDistribution.project_id == pid)
+        .outerjoin(Transaction, Transaction.id == ProjectDividendDistribution.transaction_id)
+        .filter(ProjectDividendDistribution.project_id == pid,
+                db.or_(ProjectDividendDistribution.transaction_id.is_(None),
+                       db.and_(Transaction.status == "active", Transaction.settled.is_(True),
+                               Transaction.is_void.is_(False))))
         .scalar()
         or 0
     )

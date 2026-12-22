@@ -173,7 +173,9 @@
         </div>
         <div class="col-md-3 d-flex align-items-end">
           <div class="form-check">
-            {{ form.settled(class="form-check-input") }}
+            {% if transaction.payment_status in ['paid','closed'] %}
+            <input type="hidden" name="settled" value="y"><input type="checkbox" class="form-check-input" checked disabled>
+            {% else %}{{ form.settled(class="form-check-input") }}{% endif %}
             <label class="form-check-label">已到账/已付款</label>
           </div>
         </div>

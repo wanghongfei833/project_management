@@ -663,9 +663,9 @@
         </div>
       </div>
       <div class="project-hero-actions">
-        {% if is_admin and project_is_settling and project.can_dividend %}
+        {% if is_admin and (project_is_settling or project.status=="open") and project.can_dividend %}
           <a class="btn btn-success btn-sm" href="{{ url_for('main.project_dividend_page', project_id=project.id) }}">
-            <i class="bi bi-cash-coin me-1"></i>分红管理
+            <i class="bi bi-cash-coin me-1"></i>{{ "登记预领" if project.status=="open" else "分红管理" }}
           </a>
         {% endif %}
         {% if not project_is_closed %}
@@ -852,8 +852,13 @@
               </button>
             </div>
             <div class="project-kpi-value">¥ {{ cash_distribution_total_cents|money }}</div>
-            <div class="project-kpi-note">当前现金 ¥ {{ available_fund_cents|money }} · 剩余税费预留 ¥ {{ project_tax.total_reserve_cents|money }}</div>
+            <div class="project-kpi-note">当前现金 ¥ {{ available_fund_cents|money }} · 剩余税费预留 ¥ {{ project_tax.total_reserve_cents|money }} · 外包预留 ¥ {{plan.reserve|money}}{% if plan.shortfall %} · 缺口 ¥{{plan.shortfall|money}}{% endif %}</div>
           </div>
+        </div>
+        <div class="small mt-2 d-flex flex-wrap gap-2">
+        <a href="{{url_for('main.transactions_list',project_id=project.id,state='paid')}}">本项目余额 ¥{{plan.funds.total_cents|money}} · 查看收支</a>
+        {% if can_manage_outsourcing %}<a href="{{url_for('main.project_outsourcing_page',project_id=project.id)}}">外包付款明细</a>{% endif %}
+        {% if link_summary.children and is_admin %}<span>本项目合同 ¥{{link_summary.base_receivable_cents|money}} · 含直接关联合同 ¥{{link_summary.total_receivable_cents|money}} · 合并回款 ¥{{link_summary.total_received_cents|money}}（分配仅按本项目）</span>{% endif %}
         </div>
         {% if project_profit.uninvoiced_income_cents > 0 %}
           <div class="alert alert-warning py-2 small mt-3 mb-0">
@@ -1055,7 +1060,7 @@
                       </span>
                       <div>
                         <div class="fw-semibold">{{ '收入' if t.type == 'income' else '支出' }}</div>
-                        <div class="project-cell-sub">¥ {{ t.amount_cents|money }} · {{ fund_account_label(t.fund_account) }}</div>
+                        <div class="project-cell-sub">¥ {{ (t.paid_amount_cents if t.settled and t.paid_amount_cents is not none else t.amount_cents)|money }}{% if t.settled and t.paid_amount_cents is not none and t.paid_amount_cents!=t.amount_cents %} <small class="text-muted">申请 ¥{{t.amount_cents|money}}</small>{% endif %} · {{ fund_account_label(t.fund_account) }}</div>
                       </div>
                     </div>
                   </td>
@@ -1154,7 +1159,7 @@
                       <i class="bi bi-{{ 'arrow-down-left' if t.type == 'income' else 'arrow-up-right' }}"></i>
                     </span>
                     <span class="{% if t.type == 'income' %}amount-income{% else %}amount-expense{% endif %}">
-                      {{ '+' if t.type == 'income' else '−' }} ¥ {{ t.amount_cents|money }}
+                      {{ '+' if t.type == 'income' else '−' }} ¥ {{ (t.paid_amount_cents if t.settled and t.paid_amount_cents is not none else t.amount_cents)|money }}{% if t.settled and t.paid_amount_cents is not none and t.paid_amount_cents!=t.amount_cents %} <small class="text-muted">申请 ¥{{t.amount_cents|money}}</small>{% endif %}
                     </span>
                   </div>
                 </td>
@@ -1601,7 +1606,7 @@
           <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-2">
             <div>
               <div class="fw-semibold">项目预计可分配利润（现金口径）</div>
-              <div class="small text-muted">累计收款 − 全部实际付款 − 剩余税费预留</div>
+              <div class="small text-muted">实收扣除实付、剩余税费和未付外包，按本项目净额封顶</div>
             </div>
             <span class="badge text-bg-light border">
               {{ '一般纳税人' if project_profit.taxpayer_type == 'general' else '小规模纳税人' }}
@@ -1618,14 +1623,15 @@
                 </tr>
                 <tr>
                   <td class="calc-step">② 减：累计已支付流水</td>
-                  <td class="calc-amount text-danger">− ¥ {{ paid_cents|money }}</td>
+                  <td class="calc-amount text-danger">− ¥ {{ (received_cents-available_fund_cents)|money }}</td>
                   <td class="calc-note">
                     全部已结算支出，含税费缴款<br>
                     <span class="text-muted">
-                      普通经营支出 ¥ {{ project_profit.gross_cost_cents|money }}；
+                      经营及其他已付 ¥ {{ (paid_cents-vat_payment_cash_cents)|money }}；
+                      {% if received_cents-available_fund_cents-paid_cents %}公司另缴 ¥ {{ (received_cents-available_fund_cents-paid_cents)|money }}；{% endif %}
                       已缴增值税 ¥ {{ project_profit.paid_vat_cents|money }}；
                       已缴附加税 ¥ {{ project_profit.paid_surtax_cents|money }}
-                      {% if other_cash_paid_cents > 0 %}；其他已支付 ¥ {{ other_cash_paid_cents|money }}{% endif %}
+
                     </span>
                   </td>
                 </tr>
@@ -1645,10 +1651,11 @@
                     </span>
                   </td>
                 </tr>
+                <tr><td>⑤ 减：未付外包</td><td class="calc-amount text-danger">− ¥ {{plan.reserve|money}}</td><td>已含流程中未付款，不重复扣除</td></tr>
                 <tr class="calc-final">
-                  <td class="calc-step">⑤ 项目预计可分配利润</td>
+                  <td class="calc-step">⑥ 项目预计可分配利润</td>
                   <td class="calc-amount">¥ {{ cash_distribution_total_cents|money }}</td>
-                  <td class="calc-note">③ − ④（资金池已提现部分按现有规则直接均分）</td>
+                  <td class="calc-note">③ − ④ − ⑤，最低为零，且不超过净收分红额度</td>
                 </tr>
               </tbody>
             </table>
@@ -1669,7 +1676,12 @@
                   · 默认税率 <strong>{{ (project_profit.default_vat_rate * 100)|round(2) }}%</strong>
                   · 实际反推附加税率 <strong>{{ (project_profit.surtax_rate * 100)|round(2) }}%</strong>
                 </div>
-                {% if project_profit.uninvoiced_income_cents > 0 %}
+                <div class="small mt-2 d-flex flex-wrap gap-2">
+        <a href="{{url_for('main.transactions_list',project_id=project.id,state='paid')}}">本项目余额 ¥{{plan.funds.total_cents|money}} · 查看收支</a>
+        {% if can_manage_outsourcing %}<a href="{{url_for('main.project_outsourcing_page',project_id=project.id)}}">外包付款明细</a>{% endif %}
+        {% if link_summary.children and is_admin %}<span>本项目合同 ¥{{link_summary.base_receivable_cents|money}} · 含直接关联合同 ¥{{link_summary.total_receivable_cents|money}} · 合并回款 ¥{{link_summary.total_received_cents|money}}（分配仅按本项目）</span>{% endif %}
+        </div>
+        {% if project_profit.uninvoiced_income_cents > 0 %}
                   <div class="text-warning-emphasis mt-1">
                     其中 ¥ {{ project_profit.uninvoiced_income_cents|money }} 尚未关联发票，税额暂按默认税率估算。
                   </div>
@@ -1741,6 +1753,10 @@
                   <td class="calc-amount">¥ {{ project_profit.operating_profit_cents|money }}</td>
                   <td class="calc-note">⑤ − ⑥ − ⑦</td>
                 </tr>
+                {% if project_profit.taxpayer_type=='general' %}
+                <tr><td>⑨ 所得税情景测算</td><td class="calc-amount">¥ {{project_profit.estimated_cit|money}}</td><td>正营业利润 × 档案税率 {{(project_profit.corporate_rate*100)|round(2)}}%。未考虑公司汇算、亏损弥补及纳税调整。</td></tr>
+                <tr><td>⑩ 预计税后经营利润</td><td class="calc-amount">¥ {{(project_profit.operating_profit_cents-project_profit.estimated_cit)|money}}</td><td>按已登记业务估算，未计未来成本。仅供参考，不替代公司申报，不自动扣减现金。</td></tr>
+                {% endif %}
               </tbody>
             </table>
           </div>
@@ -1753,7 +1769,7 @@
             <div>
               <div class="fw-semibold">人员可分配资金测算（不含 admin）</div>
               <div class="small text-muted">
-                资金池视为已经提现，直接均分；公户先扣除项目税费预留，再参与均分。
+                先预留税费和未付外包，再按约定比例及累计已领金额补差。
               </div>
             </div>
             <span class="badge text-bg-light border">{{ equal_distribution.rows|length }} 位项目成员</span>
@@ -1781,7 +1797,7 @@
                   <td class="text-end text-success">¥ {{ public_distributable_cents|money }}</td>
                 </tr>
                 <tr>
-                  <td>资金池已提现（直接均分，不再重复扣税）</td>
+                  <td>资金池可分配</td>
                   <td class="text-end fw-semibold text-info">¥ {{ pool_distributable_cents|money }}</td>
                 </tr>
                 <tr class="fw-bold" style="background:#fff6e2;">
@@ -1807,13 +1823,13 @@
                     <th>人员</th>
                     <th class="text-end">资金池直接分</th>
                     <th class="text-end">公户可分配</th>
-                    <th class="text-end">合计每人</th>
+                    <th class="text-end">合计每人（建议）</th>
                   </tr>
                 </thead>
                 <tbody>
                   {% for row in equal_distribution.rows %}
                     <tr>
-                      <td class="fw-semibold">{{ row.name }}</td>
+                      <td class="fw-semibold">{{ row.name }} <small>{{(100*plan.weights[row.user_id]/(plan.weights.values()|sum))|round(2)}}% · 已领 ¥{{plan.paid.get(row.user_id,0)|money}}</small></td>
                       <td class="text-end">¥ {{ row.pool_cents|money }}</td>
                       <td class="text-end">¥ {{ row.public_cents|money }}</td>
                       <td class="text-end fw-semibold text-success">¥ {{ row.total_cents|money }}</td>
@@ -1831,13 +1847,13 @@
               </table>
             </div>
             <div class="small text-muted mt-2">
-              均分金额按分取整，除不尽时按成员顺序补 1 分。
-              资金池视为已经提现，本表直接按人数均分，不再从资金池重复扣税；
+              分配精确到分，尾差按余数补足。
+              预留优先占用公户，不足时从总余额中扣足。
               本测算是资金分配预估，实际分红个税以分红页面及财务申报为准。
             </div>
           {% else %}
             <div class="alert alert-light border small mb-0">
-              当前项目没有可参与均分的非 admin 成员。
+              当前项目没有可参与分配的非 admin 成员。
             </div>
           {% endif %}
 

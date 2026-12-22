@@ -4,14 +4,14 @@
   <div class="d-flex justify-content-between align-items-start mb-3">
     <div>
       <h1 class="h4 mb-1">分红 — {{ project.name }}</h1>
-      <div class="text-muted small">项目已完工待清算，可基于最终利润进行分红</div>
+      <div class="text-muted small">{{ "进行中 · 仅登记已实际预领金额，结算时自动抵扣" if project.status=="open" else "项目待清算 · 按累计应得补差" }}</div>
     </div>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.project_detail', project_id=project.id) }}">返回项目</a>
   </div>
 
   <div class="row g-3 mb-4">
     <div class="col-md-3">
-      <div class="card">
+    <div class="card">
         <div class="card-body text-center">
           <div class="text-muted small">我方已收净额</div>
           <div class="fs-5 fw-semibold">¥ {{ received_net_cents|money }}</div>
@@ -46,8 +46,13 @@
     </div>
   </div>
 
+  <div class="alert alert-light border">公户 ¥{{plan.funds.public_cents|money}} · 资金池 ¥{{plan.funds.pool_cents|money}} · 税费预留 ¥{{plan.tax|money}} · 未付外包 ¥{{plan.reserve|money}} · 当前安全可分配 ¥{{dividend_remaining_cents|money}}</div>
+      {% if project.status!='open' %}
+    <form method="post" class="mb-3"><input type="hidden" name="csrf_token" value="{{csrf_token()}}">
+      <button class="btn btn-outline-primary" name="action" value="confirm_targets" onclick="return confirm('按下表累计已领 + 补差确认每人累计应得？将更新待结算目标，不生成付款。')">确认累计应得</button> 按下表已领加补差更新待结算目标，不记付款。
+    </form>{% endif %}
   {% if dividend_remaining_cents <= 0 %}
-    <div class="alert alert-success">该项目已全部分红完毕，无剩余可分红金额。</div>
+    <div class="alert alert-success">无剩余可分红金额，请核对预留与已领金额。</div>
   {% else %}
     <div class="card">
       <div class="card-body">
@@ -59,6 +64,12 @@
           </div>
         </div>
         <form id="dividend-form" method="post" enctype="multipart/form-data" action="{{ url_for('main.project_dividend_post', project_id=project.id) }}" onsubmit="return validateDividend();">
+          <div class="d-flex gap-2 flex-wrap mb-3">
+          <select class="form-select w-auto" name="fund_account"><option value="public">公户 ¥{{plan.funds.public_cents|money}}</option><option value="pool">资金池 ¥{{plan.funds.pool_cents|money}}</option></select>
+          <input id="planned" class="form-control w-auto" type="number" step=".01" min="0" placeholder="计划金额，默认全额">
+          <button type="button" class="btn btn-outline-primary" onclick="fillShares('weight')">按项目比例</button>
+          <button type="button" class="btn btn-outline-primary" onclick="fillShares('due')">按累计补差</button></div>
+          {% if project.status=='open' %}<label><input required type="checkbox" name="advance" value="yes"> 确认已实际支付这笔预领款</label>{% endif %}
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="table-responsive">
             <table class="table data-table align-middle" id="dividend-table">
@@ -72,9 +83,9 @@
               <tbody>
                 {% for u in members %}
                   <tr>
-                    <td>{{ u.username }}</td>
+                    <td>{{ u.username }} · {{(100*plan.weights[u.id]/(plan.weights.values()|sum))|round(2)}}%<small class="d-block">累计已领 ¥{{plan.paid.get(u.id,0)|money}} · 补差 ¥{{plan.due[u.id]|money}}</small></td>
                     <td>
-                      <input type="number" name="amount_{{ u.id }}" id="amount-{{ u.id }}"
+                      <input type="number" data-weight="{{plan.weights[u.id]}}" data-due="{{plan.due[u.id]}}" name="amount_{{ u.id }}" id="amount-{{ u.id }}"
                              class="form-control form-control-sm dividend-amount"
                              step="0.01" min="0" placeholder="0.00"
                              oninput="updateRemaining()"
@@ -94,7 +105,7 @@
             {{ upload_field("attachments_dividend", "可上传银行回单、转账截图、签收单等，支持拖拽和 Ctrl+V 粘贴。") }}
           </div>
           <div class="d-flex gap-2 mt-2">
-            <button type="submit" class="btn btn-success">确认分红</button>
+            <button type="submit" class="btn btn-success">{{"登记预领" if project.status=="open" else "确认分红"}}</button>
             <a class="btn btn-outline-secondary" href="{{ url_for('main.project_detail', project_id=project.id) }}">取消</a>
           </div>
         </form>
@@ -152,17 +163,19 @@
     document.getElementById('remaining-display').textContent = '¥ ' + fmtMoney(remaining);
   }
 
-  function equalSplit() {
-    if (memberCount === 0) return;
-    // 均分到分，向下取整，余数给最后一人
-    const shareEach = Math.floor(totalRemaining / memberCount);
-    const remainder = totalRemaining - shareEach * memberCount;
-    const inputs = document.querySelectorAll('.dividend-amount');
-    inputs.forEach((inp, i) => {
-      let amt = shareEach;
-      if (i === memberCount - 1) amt += remainder;
-      inp.value = (amt / 100).toFixed(2);
-    });
+  function equalSplit(){fillShares('equal')}
+  function fillShares(key){
+    const inputs=[...document.querySelectorAll('.dividend-amount')];
+    const v=document.querySelector('#planned').value;
+    const amount=v?Math.round(Number(v)*100):totalRemaining;
+    const weights=inputs.map(el=>key==='equal'?1:Number(el.dataset[key]));
+    const sum=weights.reduce((a,b)=>a+b,0);
+    if(!sum||amount<1||amount>totalRemaining)return alert('请核对计划金额和可分配额度');
+    const nums=weights.map(w=>BigInt(amount)*BigInt(w));
+    const shares=nums.map(n=>Number(n/BigInt(sum)));
+    const order=nums.map((n,i)=>[i,Number(n%BigInt(sum))]).sort((a,b)=>b[1]-a[1]);
+    order.slice(0,amount-shares.reduce((a,b)=>a+b,0)).forEach(([i])=>shares[i]++);
+    inputs.forEach((el,i)=>el.value=(shares[i]/100).toFixed(2));
     updateRemaining();
   }
 

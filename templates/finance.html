@@ -41,14 +41,15 @@
               <td>
                 <form method="post" action="{{ url_for('main.finance_pay', transaction_id=tx.id) }}" class="d-flex gap-2 flex-wrap align-items-center">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <input class="form-control form-control-sm" style="width:110px;" name="paid_amount_yuan"
+                  <input class="form-control form-control-sm" style="width:110px;" name="paid_amount_yuan" oninput="this.form.querySelector('.over').hidden=Number(this.value)*100<={{tx.amount_cents}};this.form.confirm_over.checked=false"
                          value="{{ '%.2f'|format((tx.amount_cents or 0)/100) }}" title="实付金额（元）">
                   <select class="form-select form-select-sm"
                           style="flex:0 0 176px; width:176px; min-width:176px;" name="payment_method">
                     {% for m in pay_methods %}<option>{{ m }}</option>{% endfor %}
                   </select>
                   <button class="btn btn-sm btn-success ms-auto text-nowrap flex-shrink-0" type="submit"
-                          onclick="return confirm('确认打款？打款后进入「待补回单」。');">打款</button>
+                          onclick="return confirm('确认记录实付 '+this.form.paid_amount_yuan.value+' 元？');">打款</button>
+<label class="over text-danger" hidden><input type="checkbox" name="confirm_over" value="yes">确认超额</label>
                 </form>
                 <form method="post" action="{{ url_for('main.finance_reject', transaction_id=tx.id) }}" class="d-flex gap-2 mt-1 align-items-center">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

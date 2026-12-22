@@ -142,3 +142,35 @@ def fund_pool_transfer_void(project_id: int, transfer_id: int):
     db.session.commit()
     flash("资金划转已撤销，余额已自动恢复", "success")
     return redirect(url_for("main.project_detail", project_id=project.id))
+
+
+@bp.get("/projects/<int:project_id>/accounts")
+@login_required
+def account_statement(project_id):
+    from ..models import CompanyTaxPayment, FundTransfer
+    from ..services.companies import project_in_active_company
+    project = _load_project(project_id)
+    if not project or not project_in_active_company(project):
+        return redirect(url_for("main.projects_list"))
+    entries = []
+    for tx in Transaction.query.filter_by(project_id=project_id, status="active", settled=True, is_void=False):
+        amount = tx.amount_cents
+        if tx.type == "expense":
+            amount = -(tx.paid_amount_cents if tx.paid_amount_cents is not None else amount)
+        entries.append((tx.occur_date, tx.created_at, f"流水 #{tx.id} {tx.counterparty or ''}",
+                        tx.fund_account or "public", amount, None))
+    for tr in FundTransfer.query.filter_by(project_id=project_id, is_void=False):
+        entries.append((tr.occur_date,tr.created_at,f"划转 #{tr.id} {tr.note or ''}",
+                        tr.from_account,-tr.amount_cents,tr.to_account))
+    for tax in CompanyTaxPayment.query.filter_by(project_id=project_id,is_void=False):
+        entries.append((tax.payment_date,tax.created_at,f"公司缴税 #{tax.id}",
+                        tax.fund_account or "public",-tax.amount_cents,None))
+    balances = {"public":0,"pool":0}
+    rows = []
+    for day,_,label,account,amount,dest in sorted(entries,key=lambda x:(x[0],x[1] or datetime.min,x[2])):
+        balances[account] += amount
+        if dest:
+            balances[dest] -= amount
+        if request.args.get("account") in (None,"",account,dest):
+            rows.append((day,label,account,amount,dest,balances["public"],balances["pool"]))
+    return render_template("account_statement.html",project=project,fund_account_label=fund_account_label,balances=balances,rows=rows[::-1])

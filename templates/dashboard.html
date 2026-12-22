@@ -581,6 +581,13 @@
     </div>
   {% endif %}
 
+  <section class="card p-3 mb-3">
+    <div class="d-flex justify-content-between align-items-center flex-wrap mb-2"><strong>未关闭项目 · 资金预留</strong>
+      <a href="{{url_for('main.personal_earnings',view='expected')}}">查看个人收益 →</a></div>
+    <div class="row g-2">{% for label,n in [('税费预留',tax_total),('外包待付预留',reserve_total),('各项目安全可分配合计',safe_total)] %}
+    <div class="col-sm-4"><small class="text-muted">{{label}}</small><div class="fs-5 fw-semibold {{'text-success' if loop.last}}">¥ {{n|money}}</div></div>{% endfor %}</div>
+    <small class="text-muted">按各项目独立账户核算，未抵销项目间的资金缺口。分配合计只包含启用分红的项目。</small>
+  </section>
   <div class="dashboard-kpis">
     <div class="dashboard-kpi income">
       <div class="dashboard-kpi-icon"><i class="bi bi-arrow-down-left"></i></div>

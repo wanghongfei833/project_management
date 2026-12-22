@@ -124,7 +124,7 @@ class ProjectForm(FlaskForm):
     parent_project_id = SelectField("隶属于（父项目）", coerce=int, validators=[Optional()])
     can_dividend = SelectField(
         "允许分红",
-        choices=[(1, "是——独立分红，利润归该项目"), (2, "否——利润自动回流到父项目")],
+        choices=[(1, "是——独立分红，利润归该项目"), (2, "否——关闭本项目独立分红")],
         coerce=int, validators=[DataRequired()],
     )
     member_user_ids = SelectMultipleField("项目成员", coerce=int, validators=[Optional()])

@@ -1,61 +1,38 @@
 {% extends "base.html" %}
 {% block title %}个人收入 - 项目账本{% endblock %}
 {% block content %}
-  <div class="d-flex justify-content-between align-items-center mb-3">
-    <div>
-      <h1 class="h4 mb-0">个人收入</h1>
-      <div class="text-muted small">按项目汇总「项目人员报酬 + 分红收入」，可按项目终止时间筛选</div>
-    </div>
-    {% if is_admin %}
-      <div class="dropdown">
-        <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
-          选择用户
-        </button>
-        <ul class="dropdown-menu dropdown-menu-end">
-          {% for u in rows|map(attribute='user') %}
-            <li><a class="dropdown-item" href="{{ url_for('main.personal_earnings', user_id=u.id, start=start, end=end, include_open=1 if include_open_projects else none) }}">{{ u.username }}</a></li>
-          {% endfor %}
-        </ul>
-      </div>
-    {% endif %}
-  </div>
-
-  <form class="row g-2 align-items-end mb-2" method="get">
-    {% if selected_user_id %}<input type="hidden" name="user_id" value="{{ selected_user_id }}">{% endif %}
-    <div class="col-12">
-      <div class="form-check">
-        <input class="form-check-input" type="checkbox" name="include_open" value="1" id="include_open_projects"
-               {% if include_open_projects %}checked{% endif %}
-               onchange="this.form.submit()">
-        <label class="form-check-label small" for="include_open_projects">
-          包含进行中项目的收入（进行中项目不受终止日期筛选）
-        </label>
-      </div>
-    </div>
-    <div class="col-sm-6 col-md-3">
-      <label class="form-label small text-muted">项目终止日期（起）</label>
-      <input class="form-control form-control-sm" type="date" name="start" value="{{ start }}">
-    </div>
-    <div class="col-sm-6 col-md-3">
-      <label class="form-label small text-muted">项目终止日期（止）</label>
-      <input class="form-control form-control-sm" type="date" name="end" value="{{ end }}">
-    </div>
-    <div class="col-auto">
-      <button class="btn btn-sm btn-primary" type="submit">查询</button>
-    </div>
-    <div class="col-auto">
-      <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.personal_earnings', user_id=selected_user_id, all=1, include_open=1 if include_open_projects else none) }}">不限时间</a>
-    </div>
-  </form>
-  <div class="text-muted small mb-3">
-    按<b>项目实际终止时间</b>筛选{% if ranged %}（当前范围：{{ start or '不限' }} ~ {{ end or '不限' }}）{% endif %}；
-    {% if include_open_projects %}
-      <span class="badge text-bg-info">已额外包含 {{ included_open_project_count }} 个进行中项目</span>
-    {% else %}
-      未完工项目默认不统计，可勾选「包含进行中项目的收入」。
-    {% endif %}
-  </div>
-
+  <h1 class="h4">个人收入</h1>
+<form class="d-flex align-items-end gap-2 flex-wrap mb-3" id="earnings">
+{% if is_admin %}<label>人员<select class="form-select" name="user_id"><option value="">全部业务人员</option>
+{% for person in people %}<option value="{{person.id}}" {{'selected' if person.id==selected_user_id}}>{{person.username}}</option>{% endfor %}</select></label>{% endif %}
+{% if companies|length>1 %}<label>公司<select class="form-select" name="company_id"><option value="">全部授权公司</option>
+{% for c in companies %}<option value="{{c.id}}" {{'selected' if c.id==selected_company}}>{{c.name}}</option>{% endfor %}</select></label>{% endif %}
+{% if view=='actual' %}
+<label>统计口径<select class="form-select" name="basis" onchange="this.form.requestSubmit(document.querySelector('#actual'))">
+<option value="paid">实际收入日期</option><option value="ended" {{'selected' if basis=='ended'}}>项目终止日期</option></select></label>
+{% for key,v in [('start',start),('end',end)] %}<input type="date" aria-label="{{key}}" class="form-control w-auto" name="{{key}}" value="{{v}}">{% endfor %}
+{% if basis=='ended' %}<label><input type="checkbox" name="include_open" value="1" {{'checked' if include_open_projects}}> 包含进行中项目的收入</label>{% endif %}
+{% else %}<input type="hidden" name="basis" value="paid">{% endif %}
+<div class="w-100 d-flex gap-2 flex-wrap">
+{% for key,title in [('actual','实际收入'),('expected','预计收益'),('due','待结算收益')] %}
+<button id="{{key}}" name="view" value="{{key}}" class="btn btn-{{'primary' if key==view else 'outline-primary'}}">{{title}}</button>{% endfor %}
+{% if view=='actual' %}<button name="all" value="1" class="btn btn-light">不限时间</button>
+{% for label in ['本月','上月','本季度','今年','去年'] %}<button type="button" class="btn btn-light" onclick="period({{loop.index0}})">{{label}}</button>{% endfor %}{% endif %}
+</div></form>
+<script>
+function period(k){
+ const d=new Date(),y=d.getFullYear(),m=d.getMonth(),f=document.querySelector('#earnings');
+ f.elements.start.valueAsDate=new Date(Date.UTC(y-(k===4),[m,m-1,m-m%3,0,0][k],1));
+ f.elements.end.valueAsDate=k===1?new Date(Date.UTC(y,m,0)):k===4?new Date(Date.UTC(y,0,0)):new Date(Date.UTC(y,m,d.getDate()));
+ f.requestSubmit(document.querySelector('#actual'));
+}
+</script>
+<p class="small text-muted">{% if view=='actual' %}仅计入已结算报酬和已登记分配。缺少付款时间时取流水日期。{% if basis=='ended' and include_open_projects %}已额外包含 {{included_open_project_count}} 个进行中项目，不限终止日期。{% endif %}{% elif view=='expected' %}当前项目累计测算，已扣税费与外包预留，包含已领部分。{% else %}清算中项目最近确认的累计应得减去已领，按实际支付时的可用余额复核。{% endif %}</p>
+{% if view!='actual' %}
+{% for row in rows %}<div class="card p-3 mb-3"><h5>{{row.user.username}} · {{'预计累计' if view=='expected' else '待结算'}} ¥{{row.entries|sum(attribute=('amount' if view=='expected' else 'left'))|money}}</h5>
+<div class="table-responsive"><table class="table"><thead><tr><th>项目</th><th>累计{{'预计' if view=='expected' else '确认'}}</th><th>已领</th><th>剩余</th></tr></thead>
+{% for r in row.entries %}<tr><td>{{r.name}}</td><td>{{r.amount|money}}</td><td>{{r.paid|money}}</td><td>{{r.left|money}}</td></tr>{% else %}<tr><td colspan="4">暂无项目</td></tr>{% endfor %}</table></div></div>{% endfor %}
+{% else %}
   {% for row in rows %}
     <div class="card mb-4">
       <div class="card-header">
@@ -63,6 +40,8 @@
         <span class="text-muted small ms-2">总收入：¥ {{ row.grand_total|money }}</span>
       </div>
       <div class="card-body p-0">
+      {% if row.months %}<details class="p-3" open><summary>按实际入账月份查看趋势</summary>
+      {% for month,n in row.months %}<div class="my-2 d-flex align-items-center gap-2 small">{{month}} <div class="progress flex-grow-1"><div class="progress-bar" style="width:{{100*n/row.peak}}%"></div></div>¥{{n|money}}</div>{% endfor %}</details>{% endif %}
         <div class="table-responsive">
           <table class="table data-table mb-0">
             <thead>
@@ -76,7 +55,7 @@
             <tbody>
               {% for p in row.projects %}
                 <tr>
-                  <td>{{ p.project_name }}</td>
+                  <td><details><summary>{{p.project_name}}</summary>{% for day,num,n in p.details|sort(attribute=0) %}<div class="small">{{day}} · 流水 #{{num or '历史'}} · ¥{{n|money}}</div>{% endfor %}</details></td>
                   <td class="text-end">{% if p.payment > 0 %}¥ {{ p.payment|money }}{% else %}—{% endif %}</td>
                   <td class="text-end">{% if p.dividend > 0 %}¥ {{ p.dividend|money }}{% else %}—{% endif %}</td>
                   <td class="text-end fw-semibold">¥ {{ (p.payment+p.dividend)|money }}</td>
@@ -106,4 +85,4 @@
       <div class="card-body text-muted">暂无收入数据</div>
     </div>
   {% endfor %}
-{% endblock %}
+{% endif %}{% endblock %}

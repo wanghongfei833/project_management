@@ -1,4 +1,5 @@
 """exports.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
+from ..services.sharing import settlement
 from ._common import *  # noqa: F401,F403
 
 from ..services.payments import PAYMENT_LABELS, pending_amount_by_project
@@ -28,7 +29,7 @@ def search():
             Transaction.id == (int(q_text) if q_text.isdigit() else -1),
         ]
         if amount_cents and amount_cents > 0:
-            conds.append(Transaction.amount_cents == amount_cents)
+            conds.extend([Transaction.amount_cents == amount_cents,Transaction.paid_amount_cents == amount_cents])
         member_ids = db.session.query(User.id).filter(User.username.like(like))
         conds.append(Transaction.recipient_user_id.in_(member_ids))
         conds.append(Transaction.created_by_user_id.in_(member_ids))
@@ -87,6 +88,9 @@ def export_transactions_csv():
             flash("你不是该项目成员，无权导出该项目", "danger")
             return redirect(url_for("main.transactions_list"))
         q = q.filter(Transaction.project_id == project_id)
+    if request.args.get("listed"):
+        from ..services.ledger_view import filtered
+        q = filtered(q.filter(Transaction.is_void.is_(False), Transaction.status=="active"), request.args)
     start_d, end_d = _export_date_range()
     if start_d:
         q = q.filter(Transaction.occur_date >= start_d)
@@ -108,7 +112,8 @@ def export_transactions_csv():
                 (t.project.name if t.project else ""),
                 "收入" if t.type == TransactionType.INCOME.value else "支出",
                 "%.2f" % (int(t.amount_cents or 0) / 100),
-                "已到账" if t.settled else "未到账",
+                "%.2f" % ((t.paid_amount_cents if t.paid_amount_cents is not None else t.amount_cents)/100) if t.settled else "",
+                ("已付款" if t.settled else "未付款") if t.type=="expense" else ("已到账" if t.settled else "未到账"),
                 status,
                 t.counterparty or "",
                 (t.recipient_user.username if t.recipient_user else ""),
@@ -119,7 +124,7 @@ def export_transactions_csv():
             ]
         )
     header = [
-        "日期", "项目", "类型", "金额(元)", "到账", "状态",
+        "日期", "项目", "类型", "金额(元)", "实收实付(元)", "结算", "状态",
         "对方", "项目人员", "发起人", "备注", "凭证数", "资金账户",
     ]
     return _csv_response(header, rows, f"transactions-{date.today():%Y%m%d}.csv")
@@ -178,9 +183,7 @@ def export_projects_csv():
             or 0
         )
         link_summary = project_link_summary(int(p.id))
-        expected_total = int(link_summary.total_receivable_cents)
-        if link_summary.children:
-            received = int(link_summary.total_received_cents)
+        expected_total = int(link_summary.base_receivable_cents)
         fin = build_project_finance(
             p,
             expected_total_cents=expected_total,
@@ -203,16 +206,18 @@ def export_projects_csv():
                 "%.2f" % (expense / 100),
                 "%.2f" % ((received - expense - fin["broker_unpaid_cents"]) / 100),
                 "%.2f" % (dm.paid_cents / 100),
-                "%.2f" % (dm.remaining_cents / 100),
+                "%.2f" % (settlement(p).safe / 100),
                 "%.2f" % (pay_unpaid.get(int(p.id), 0) / 100),
                 "%.2f" % (receipt_pending.get(int(p.id), 0) / 100),
+                "%.2f" % (link_summary.total_receivable_cents / 100),
+                "%.2f" % (link_summary.total_received_cents / 100),
             ]
         )
     header = [
         "项目", "状态", "应收(含介绍费)", "介绍费", "我方净应收", "已收",
         "已付中介费", "还欠中介费", "剩余应收", "未收净额(我方)",
-        "支出", "净利润", "已分红", "剩余可分红",
-        "待打款", "待补回单",
+        "支出", "收支结余扣未付中介费", "已分红", "剩余可分红",
+        "待打款", "待补回单", "含直接关联应收（勿累加）", "含直接关联已收（勿累加）",
     ]
     return _csv_response(header, rows, f"projects-{date.today():%Y%m%d}.csv")
 
@@ -263,88 +268,90 @@ def export_payments_csv():
 @bp.get("/earnings")
 @login_required
 def personal_earnings():
-    """个人收入查看：admin 看全部，普通用户只看自己。
-
-    时间筛选按【项目实际终止时间】(projects.ended_at) 生效：首次进入默认本年；
-    一旦限定区间，未终止（ended_at 为空）的项目不参与统计。
-    """
-    is_admin_user = is_admin()
-    target_user_id = request.args.get("user_id", type=int)
-    include_open_projects = request.args.get("include_open") == "1"
-
-    start_d, end_d = _earnings_range_from_request(request.args)
-    # 用户填的是「北京时间」的日期，而 ended_at 存的是 naive UTC，所以边界要回推 8 小时；
-    # 否则北京时间凌晨 0~8 点终止的项目会被算到前一天。
-    lo = (
-        datetime.combine(start_d, datetime.min.time()) - TZ_OFFSET
-        if start_d
-        else None
-    )
-    hi = (
-        datetime.combine(end_d + timedelta(days=1), datetime.min.time()) - TZ_OFFSET
-        if end_d
-        else None
-    )
-    ranged = lo is not None or hi is not None
-
-    if is_admin_user and target_user_id:
-        users_q = [db.session.get(User, target_user_id)]
-        users_q = [u for u in users_q if u]
-    elif is_admin_user:
-        users_q = User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
-    else:
-        users_q = User.query.filter(User.id == current_user.id).all()
+    from ..services.companies import accessible_companies
+    from ..services.projects import is_project_settling
+    from ..models import SettlementConfirmation
+    companies = accessible_companies()
+    selected = request.args.get("company_id",type=int)
+    scope = [c for c in companies if not selected or selected==c.id]
+    allowed = Project.company_id.in_([c.id for c in scope])
+    if any(c.is_default for c in scope):
+        allowed = db.or_(allowed, Project.company_id.is_(None))
+    admin = is_admin()
+    target = request.args.get("user_id",type=int) if admin else current_user.id
+    legacy_range = any(k in request.args for k in ("start","end","all","include_open"))
+    basis = request.args.get("basis","ended" if legacy_range else "paid")
+    view = request.args.get("view","actual")
+    start,end = _earnings_range_from_request(request.args)
+    include_open = request.args.get("include_open")=="1"
+    users = User.query.filter(User.is_active.is_(True), User.role!=Role.ADMIN.value,
+                              User.username!="admin")
+    if not admin:
+        users = users.filter(User.id==current_user.id)
+    people = users.order_by(User.username).all()
     rows = []
-    included_open_project_ids: set[int] = set()
-    for u in users_q:
-        tx_payments = (
-            db.session.query(Transaction.project_id,
-                db.func.coalesce(db.func.sum(expense_cash_expr()), 0))
-            .filter(Transaction.recipient_user_id == u.id, Transaction.is_void.is_(False),
-                    Transaction.status == "active", Transaction.settled.is_(True),
-                    Transaction.type == "expense")
-            .group_by(Transaction.project_id).all())
-        div_payments = (
-            db.session.query(ProjectDividendDistribution.project_id,
-                db.func.coalesce(db.func.sum(ProjectDividendDistribution.amount_cents), 0))
-            .filter(ProjectDividendDistribution.recipient_user_id == u.id)
-            .group_by(ProjectDividendDistribution.project_id).all())
-        project_totals = {}
-        for pid, amt in tx_payments:
-            project_totals[int(pid)] = {"payment": int(amt), "dividend": 0}
-        for pid, amt in div_payments:
-            p_int = int(pid)
-            if p_int in project_totals:
-                project_totals[p_int]["dividend"] = int(amt)
+    plans = {}
+    opened = set()
+    for u in people:
+        if target and u.id!=target:
+            continue
+        totals, months, entries = {}, {}, []
+        def record(project, when, amount, kind, txid):
+            if basis=="ended":
+                if project.ended_at is None:
+                    if not include_open:
+                        return
+                    opened.add(project.id)
+                    day = None
+                else:
+                    day = (project.ended_at+TZ_OFFSET).date()
             else:
-                project_totals[p_int] = {"payment": 0, "dividend": int(amt)}
-        tp = td = 0
-        pd = []
-        for pid, vals in sorted(project_totals.items()):
-            p = db.session.get(Project, pid)
-            if not p:
-                continue
-            if p.ended_at is None:
-                if not include_open_projects:
-                    continue
-                included_open_project_ids.add(int(p.id))
-            elif ranged:
-                if lo is not None and p.ended_at < lo:
-                    continue
-                if hi is not None and p.ended_at >= hi:
-                    continue
-            pd.append({"project_name": p.name, "payment": vals["payment"], "dividend": vals["dividend"]})
-            tp += vals["payment"]; td += vals["dividend"]
-        rows.append({"user": u, "projects": pd, "total_payment": tp, "total_dividend": td, "grand_total": tp + td})
-    return render_template(
-        "personal_earnings.html",
-        rows=rows,
-        is_admin=is_admin_user,
-        start=start_d.isoformat() if start_d else "",
-        end=end_d.isoformat() if end_d else "",
-        ranged=ranged,
-        include_open_projects=include_open_projects,
-        included_open_project_count=len(included_open_project_ids),
-        selected_user_id=target_user_id,
-    )
-
+                day = when
+            if day and ((start and day<start) or (end and day>end)):
+                return
+            bucket=totals.setdefault(project.id,dict(project_name=project.name,payment=0,dividend=0,details=[]))
+            bucket[kind]+=amount
+            bucket["details"].append((when,txid,amount))
+            month=when.strftime("%Y-%m")
+            months[month]=months.get(month,0)+amount
+        tx=Transaction
+        payments = (db.session.query(tx,Project).join(Project,Project.id==tx.project_id)
+            .filter(allowed,tx.recipient_user_id==u.id,tx.status=="active",tx.is_void.is_(False),
+                    tx.settled.is_(True),tx.type=="expense"))
+        for t,p in payments:
+            day=(t.paid_at+TZ_OFFSET).date() if t.paid_at else t.occur_date
+            record(p,day,t.paid_amount_cents if t.paid_amount_cents is not None else t.amount_cents,"payment",t.id)
+        d=ProjectDividendDistribution
+        dividends=(db.session.query(d,Project,tx).select_from(d).join(Project,Project.id==d.project_id)
+                   .outerjoin(tx,tx.id==d.transaction_id).filter(allowed,d.recipient_user_id==u.id,
+                   db.or_(d.transaction_id.is_(None),db.and_(tx.is_void.is_(False),tx.status=="active",tx.settled.is_(True)))))
+        for item,p,t in dividends:
+            when=(t.paid_at if t and t.paid_at else item.created_at)
+            record(p,(when+TZ_OFFSET).date(),item.amount_cents,"dividend",item.transaction_id)
+        if view in ("expected","due"):
+            for p in Project.query.join(ProjectMember,ProjectMember.project_id==Project.id).filter(
+                    allowed,ProjectMember.user_id==u.id,Project.can_dividend.is_(True),Project.status!="closed"):
+                if p.id not in plans:
+                    plans[p.id]=(settlement(p), SettlementConfirmation.query.filter_by(project_id=p.id)
+                                 .order_by(SettlementConfirmation.id.desc()).first())
+                plan,confirmed=plans[p.id]
+                paid=plan.paid.get(u.id,0)
+                if view=="due":
+                    if not confirmed or not is_project_settling(p) or str(u.id) not in confirmed.targets:
+                        continue
+                    amount=confirmed.targets[str(u.id)]
+                else:
+                    if u.id not in plan.targets:
+                        continue
+                    amount=plan.targets[u.id]
+                entries.append(dict(name=p.name,amount=amount,paid=paid,left=max(0,amount-paid)))
+        pd=list(totals.values())
+        tp=sum(r["payment"] for r in pd)
+        td=sum(r["dividend"] for r in pd)
+        rows.append(dict(user=u,projects=pd,total_payment=tp,total_dividend=td,grand_total=tp+td,
+                         entries=entries,months=sorted(months.items()),peak=max([1,*months.values()])))
+    return render_template("personal_earnings.html",rows=rows,people=people,is_admin=admin,
+        start=start.isoformat() if start else "", end=end.isoformat() if end else "",
+        ranged=bool(start or end), include_open_projects=include_open,
+        included_open_project_count=len(opened), selected_user_id=target,view=view,basis=basis,
+        selected_company=selected, companies=companies)

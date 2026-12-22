@@ -100,6 +100,7 @@ def _apply_outsourcing_form(
 ) -> None:
     item.title = form.title.data.strip()
     item.vendor_name = form.vendor_name.data.strip()
+    item.child_collects = bool(linked_child_id and request.form.get("child_collects")=="1")
     item.linked_child_project_id = linked_child_id
     item.contract_amount_cents = int(contract_cents)
     item.status = form.status.data

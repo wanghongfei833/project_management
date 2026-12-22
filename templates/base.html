@@ -789,5 +789,18 @@
         });
       })();
     </script>
-  </body>
+  <script>
+document.addEventListener('submit',event=>{
+ const form=event.target;
+ if(form.method!=='post'||event.defaultPrevented)return;
+ if(!form.elements.operation_token){
+  const input=document.createElement('input');
+  input.type='hidden';input.name='operation_token';
+  input.value=crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(18)),b=>b.toString(16).padStart(2,'0')).join('');
+  form.append(input);
+ }
+ if(form.dataset.busy)event.preventDefault();
+ else {form.dataset.busy='1';setTimeout(()=>delete form.dataset.busy,5000)}
+});
+</script></body>
 </html>

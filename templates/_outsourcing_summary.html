@@ -42,6 +42,13 @@
             <div class="value text-primary">¥ {{ outsourcing_summary.total_pending_cents|money }}</div>
           </div>
         </div>
+        {% for entry in outsourcing_summary.items if entry.is_included_in_totals %}
+        <div class="mb-3">
+          <div class="d-flex justify-content-between flex-wrap small mb-1"><strong>{{entry.item.title}}</strong>{% if entry.item.child_collects %} 子项目自收 · 不预留{% endif %}
+          <span>已付 ¥{{entry.transferred_cents|money}} / ¥{{entry.contract_cents|money}} · {{entry.progress_pct}}%
+          {% if entry.overpaid_cents %}<b class="text-danger">超付 ¥{{entry.overpaid_cents|money}}</b>{% else %} · 待付 ¥{{entry.outstanding_cents|money}}{% endif %}</span></div>
+          <div class="progress" style="height:6px"><div class="progress-bar {{'bg-danger' if entry.overpaid_cents}}" style="width:{{entry.progress_pct}}%"></div></div>
+        </div>{% endfor %}
         <div class="small text-muted">
           共 {{ outsourcing_summary.items|length }} 个外包项，
           {% if outsourcing_summary.unpaid_count %}

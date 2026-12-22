@@ -49,6 +49,8 @@
         </div>
 
         <div class="col-12 d-none" id="linked_contract_tip">
+          <label class="form-check mb-2"><input type="checkbox" class="form-check-input" name="child_collects" value="1" {{'checked' if item and item.child_collects}}>
+          子项目独立收款，主项目无转付义务（不在主项目预留该笔）</label>
           <div class="alert alert-info py-2 mb-0 small">
             <i class="bi bi-diagram-3 me-1"></i>
             当前已选择关联子项目：外包合同金额将由子项目当前合同金额动态计算；如需人工填写固定金额，请选择“不关联子项目”。

@@ -1,0 +1,40 @@
+{% set rule=share_policy(project.id if project else none) %}
+<fieldset class="p-3 rounded border mt-3 bg-light" id="sharing">
+<legend class="h6">收益分配</legend>
+<select class="form-select w-auto d-inline" name="share_mode"><option value="equal">默认均分</option><option value="custom" {{ 'selected' if rule.mode=='custom' }}>自定义比例</option></select>
+<button type="button" id="resetShares" class="btn btn-outline-primary">一键均分</button>
+{% for uid,name in form.member_user_ids.choices if uid not in admin_user_ids and name|lower!='admin' %}
+{% set w=rule.weights.get(uid|string,1) %}
+<div class="d-flex align-items-center gap-2 mt-2" data-share="{{ uid }}">
+<label class="flex-fill"><input type="checkbox" name="skip_{{ uid }}" {{ 'checked' if not w }}> {{name}} 不参与分红</label>
+<input aria-label="{{name}} 分红比例" type="number" step=".01" min=".01" max="100" style="width:7rem" class="form-control" name="ratio_{{uid}}" value="{{w/100 if rule.mode=='custom' and w else ''}}"> %
+</div>{% endfor %}
+<div id="shareInfo" class="small mt-2"></div></fieldset>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const box=document.querySelector('#sharing'),form=box.closest('form'),mode=form.elements.share_mode;
+ const rows=[...box.querySelectorAll('[data-share]')];
+ function refresh(){
+ const ids=[...form.querySelectorAll('.member-checkbox:checked')].map(x=>x.value);
+ ids.push(form.elements.leader_user_id.value,'{{current_user.id}}');
+ const equal=mode.value==='equal';
+ const selected=rows.filter(r=>{
+ const active=ids.includes(r.dataset.share);
+ r.classList.toggle('d-none',!active);r.classList.toggle('d-flex',active);
+ const i=r.querySelector('input[type=number]'),ok=active&&!r.querySelector('input').checked;
+ i.disabled=!ok;i.readOnly=equal;i.required=ok&&!equal;
+ return ok;
+ });
+ let total=0;
+ selected.forEach((r,j)=>{
+ const i=r.querySelector('input[type=number]');
+ if(equal)i.value=((Math.floor(10000/selected.length)+(j<10000%selected.length?1:0))/100).toFixed(2);
+ total+=Math.round(Number(i.value)*100);
+ });
+ box.querySelector('#shareInfo').textContent=selected.length+' 人参与 · 合计 '+total/100+'%'+(equal?' · 均分按实际人数计算':'');
+ mode.setCustomValidity(!equal&&total!==10000?'合计须为100%':'');
+ }
+ form.addEventListener('input',refresh);form.addEventListener('change',refresh);
+ document.querySelector('#resetShares').onclick=()=>{mode.value='equal';refresh()};refresh();
+});
+</script>

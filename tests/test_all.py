@@ -1165,8 +1165,18 @@ class TestFinanceCalculation:
 
 
 class TestProjectLifecycle:
-    def test_completed_project_requires_dividend_and_zero_balance_before_close(self, client):
+    def test_completed_project_requires_dividend_and_zero_balance_before_close(self, client, request):
         seed = get_seed()
+        # 本用例验证全额分配后关闭，显式设置无剩余税费。另测非零税费拦截。
+        default = Company.query.filter_by(is_default=True).first()
+        profiles = [(row, row.default_vat_rate) for row in CompanyTaxProfile.query.filter_by(company_id=default.id)]
+        def restore_rates():
+            for row, rate in profiles:
+                row.default_vat_rate = rate
+            _db.session.commit()
+        request.addfinalizer(restore_rates)
+        for row, _ in profiles:
+            row.default_vat_rate = Decimal("0")
         p = Project(
             name="ProjLifecycleClose",
             expected_income_cents=1_000_000,
@@ -6606,3 +6616,106 @@ class TestMultiCompanyFinanceSuite:
         assert "集团合并经营视图" in group_html
         assert "内部转包开发" in group_html
         assert "500.00" in group_html
+
+
+class TestSharingUpgrade:
+    def test_cent_rounding(self):
+        from ledger_app.services.sharing import split
+        assert split(100, {1:1, 2:1, 3:1}) == {1:34, 2:33, 3:33}
+        assert split(101, {1:60, 2:40, 3:0}) == {1:61, 2:40, 3:0}
+
+    def test_cash_limits_and_confirmations(self, client):
+        from ledger_app.services.sharing import settlement
+        login(client, "admin", "admin123!")
+        ids = get_seed()["users"]
+        a,b = ids["wang"],ids["si"]
+        data = dict(name="SharingUpgrade",parent_project_id=0,can_dividend=1,leader_user_id=a,
+                    planned_start_date="2026-01-01",planned_end_date="2026-12-31",
+                    expected_income_yuan="10000",broker_fee_mode="percent",
+                    broker_fee_direction="we_pay_separate",referral_ratio_percent="0",
+                    broker_fixed_fee_yuan="0",status="open",member_user_ids=[a,b],
+                    share_mode="custom")
+        data[f"ratio_{a}"]="60"
+        data[f"ratio_{b}"]="40"
+        client.post("/projects/new",data=data)
+        p=Project.query.filter_by(name=data["name"]).one()
+        _db.session.add(Transaction(project_id=p.id,status="active",type="income",
+                    amount_cents=1000000,occur_date=date.today(),settled=True,
+                    created_by_user_id=ids["admin"]))
+        item=ProjectOutsourcingItem(project_id=p.id,title="Reserve",vendor_name="vendor",
+                                   contract_amount_cents=200000)
+        _db.session.add(item)
+        _db.session.commit()
+        plan=settlement(p)
+        assert plan.weights=={a:6000,b:4000}
+        assert plan.tax>0 and plan.reserve==200000 and plan.safe==800000-plan.tax
+        path=f"/projects/{p.id}/dividend"
+        for amount,account in [("8000","public"),("1","pool")]:
+            client.post(path,data={f"amount_{a}":amount,"advance":"yes","fund_account":account})
+            assert not settlement(p).paid
+        advance={f"amount_{a}":"100","advance":"yes","operation_token":"4"*36}
+        client.post(path,data=advance)
+        client.post(path,data=advance)
+        after=settlement(p)
+        assert after.paid=={a:10000}
+        assert after.due[a]==plan.due[a]-10000 and after.due[b]==plan.due[b]
+        p.status="completed"
+        p.ended_at=_utcnow()
+        _db.session.commit()
+        client.post(path,data={"action":"confirm_targets"})
+        for view in ("expected","due","actual"):
+            page=client.get(f"/earnings?view={view}&basis=paid&all=1").get_data(as_text=True)
+            assert "SharingUpgrade" in page
+        assert client.get(f"/projects/{p.id}/accounts").status_code==200
+        assert client.get(f"/projects/{p.id}/edit").status_code==200
+        assert client.get(f"/transactions?term=阶段预领&project_id={p.id}&state=paid").status_code==200
+
+    def test_note_preserves_actual(self):
+        from ledger_app.blueprints.transactions import _execute_transaction_edit_request
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        tx=SimpleNamespace(id=1,project_id=1,type="expense",amount_cents=100000,
+            paid_amount_cents=90000,payment_status="closed",settled=True,note="old",
+            fund_account="public",occur_date=date.today(),counterparty="vendor",recipient_user_id=None)
+        req=SimpleNamespace(id=1,**{"new_"+k:v for k,v in vars(tx).items()})
+        req.new_note="new"
+        with patch("ledger_app.blueprints.transactions._apply_invoice_change_from_edit_request"), patch("ledger_app.blueprints.transactions._log_project_activity"):
+            assert _execute_transaction_edit_request(tx,req,1)
+        assert tx.paid_amount_cents==90000 and tx.note=="new"
+
+
+    def test_single_company_and_date_scope(self,client):
+        user=User(username="SingleCompanyOnly",is_active=True,role="viewer")
+        user.set_password("123456!")
+        _db.session.add(user)
+        _db.session.flush()
+        company=Company.query.filter_by(is_default=True).first()
+        _db.session.add(CompanyUserRole(user_id=user.id,company_id=company.id,role="member"))
+        _db.session.commit()
+        login(client,user.username)
+        html=client.get("/earnings?basis=paid&all=1").get_data(as_text=True)
+        assert '<select class="form-select" name="company_id">' not in html
+        assert "实际收入日期" in html
+        assert user.username in html
+        assert '<select class="form-select" name="company_id">' not in client.get("/earnings?view=expected&company_id=999999").get_data(as_text=True)
+
+    def test_receipt_amount_export_and_overpay(self,client):
+        ids=get_seed()["users"]
+        p=Project.query.filter_by(name="ProjA").first()
+        t=Transaction(project_id=p.id,status="active",type="expense",amount_cents=10000,
+                      settled=False,payment_status="approved",occur_date=date.today(),
+                      counterparty="ReceiptDiffExample",created_by_user_id=ids["admin"])
+        _db.session.add(t)
+        _db.session.commit()
+        login(client,"admin","admin123!")
+        path=f"/finance/payments/{t.id}/pay"
+        client.post(path,data={"paid_amount_yuan":"101"})
+        _db.session.refresh(t)
+        assert not t.settled
+        client.post(path,data={"paid_amount_yuan":"101","confirm_over":"yes"})
+        _db.session.refresh(t)
+        assert t.paid_amount_cents==10100
+        html=client.get("/transactions?state=paid&term=ReceiptDiffExample&low=101").get_data(as_text=True)
+        assert "101.00" in html and "申请 ¥100.00" in html
+        csv=client.get("/export/transactions.csv?listed=1&term=ReceiptDiffExample").get_data(as_text=True)
+        assert "100.00,101.00" in csv

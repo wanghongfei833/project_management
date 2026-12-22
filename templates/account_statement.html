@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between mb-3"><h1 class="h4">{{project.name}} · 账户明细</h1>
+<a href="{{url_for('main.project_detail',project_id=project.id)}}">返回项目</a></div>
+<div class="row g-3 mb-3">{% for k,label in [('public','公户'),('pool','资金池')] %}
+<div class="col-md-6"><div class="card p-3">
+<a href="?account={{k}}">{{label}} · ¥ {{balances[k]|money}}</a>
+<label class="mt-2">实际余额核对（不保存）<input type="number" step=".01" class="form-control" oninput="this.parentElement.nextElementSibling.textContent=this.value?'实际减账面 ¥ '+((Math.round(this.value*100)-({{balances[k]}}))/100).toFixed(2):''"></label><output></output>
+</div></div>{% endfor %}</div>
+<a href="?account=">全部账户</a> · 按发生日期倒序，划转不改变合计。余额为该笔交易后的余额。
+<div class="table-responsive"><table class="table align-middle text-nowrap">
+<thead><tr><th>日期</th><th>摘要</th><th>账户</th><th>变动</th><th>公户余额</th><th>资金池余额</th></tr></thead>
+{% for day,label,account,amount,dest,pub,pool in rows %}
+<tr><td>{{day}}</td><td>{{label}}</td><td>{{fund_account_label(account)}}{% if dest %} → {{fund_account_label(dest)}}{% endif %}</td><td>{{amount|money}}</td><td>{{pub|money}}</td><td>{{pool|money}}</td></tr>
+{% endfor %}</table></div>{% endblock %}

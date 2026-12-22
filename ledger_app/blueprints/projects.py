@@ -1,4 +1,5 @@
 """projects.py：路由实现（原 routes.py 拆分而来，URL/行为不变）。"""
+from ..services.sharing import settlement, update_policy, policy, split
 from ._common import *  # noqa: F401,F403
 
 from ..services.payments import can_pay_for_project
@@ -133,6 +134,12 @@ def projects_new():
         member_ids.update(admin_user_ids)  # admin 必须在项目内
         member_ids.add(current_user.id)  # 创建人必须是成员
         member_ids.add(int(form.leader_user_id.data))  # 负责人必须是成员
+        try:
+            update_policy(p.id, member_ids, request.form)
+        except ValueError as error:
+            db.session.rollback()
+            flash(str(error), "warning")
+            return redirect(request.path)
         for uid in member_ids:
             db.session.add(ProjectMember(project_id=p.id, user_id=int(uid)))
         ensure_project_fund_pool(p)
@@ -320,6 +327,13 @@ def projects_edit(project_id: int):
         new_member_ids.update(admin_user_ids)  # admin 不可移出项目
         new_member_ids.add(current_user.id)
         new_member_ids.add(int(p.leader_user_id))
+        try:
+            update_policy(p.id, new_member_ids, request.form)
+        except ValueError as error:
+            db.session.rollback()
+            flash(str(error), "warning")
+            return redirect(request.path)
+        db.session.flush()
         existing = ProjectMember.query.filter_by(project_id=p.id).all()
         existing_ids = {m.user_id for m in existing}
         for m in existing:
@@ -337,7 +351,7 @@ def projects_edit(project_id: int):
         _log_project_activity(
             int(p.id),
             "project.update",
-            f"编辑项目资料（名称、成员、合同金额、状态等）",
+            f"编辑项目资料，分配设置 {policy(p.id)}",
         )
         db.session.commit()
         flash("项目已更新", "success")
@@ -880,21 +894,12 @@ def project_detail(project_id: int):
     expected_total_cents = int(link_summary.total_receivable_cents)
     project_profit = project_profit_row(p)
     project_tax = project_tax_position(p, project_profit=project_profit)
-    public_distributable_cents = max(
-        int(fund_balances.public_cents)
-        - int(project_tax.total_reserve_cents),
-        0,
-    )
-    pool_distributable_cents = max(int(fund_balances.pool_cents), 0)
-    public_tax_shortfall_cents = max(
-        int(project_tax.total_reserve_cents)
-        - int(fund_balances.public_cents),
-        0,
-    )
+    plan = settlement(p, project_tax, fund_balances, outsourcing_summary)
+    public_distributable_cents = plan.public
+    pool_distributable_cents = plan.pool
+    public_tax_shortfall_cents = max(0, plan.tax-fund_balances.public_cents)
     equal_distribution = equal_cash_distribution_estimate(
-        members,
-        public_distributable_cents,
-        pool_distributable_cents,
+        plan.members, plan.public, plan.pool, plan.due,
     )
     finance = build_project_finance(
         p,
@@ -1163,7 +1168,7 @@ def project_detail(project_id: int):
         finance=finance,
         project_profit=project_profit,
         project_tax=project_tax,
-        equal_distribution=equal_distribution,
+        plan=plan, equal_distribution=equal_distribution,
         public_distributable_cents=int(public_distributable_cents),
         pool_distributable_cents=int(pool_distributable_cents),
         cash_distribution_total_cents=int(

@@ -3,6 +3,7 @@
     <div class="project-panel-title">
       <i class="bi bi-wallet2"></i>
       项目资金池
+      {% if can_manage_fund_pool %}<a class="btn btn-sm btn-outline-primary" href="{{url_for('main.account_statement',project_id=project.id)}}">账户明细与核对</a>{% endif %}
       <span class="project-badge gray">保管人：{{ fund_pool.custodian.username if fund_pool.custodian else '未设置' }}</span>
     </div>
     {% if can_manage_fund_pool and project.status != 'closed' %}

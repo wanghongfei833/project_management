@@ -43,7 +43,12 @@ def _execute_transaction_create_request(
 
 def _execute_transaction_edit_request(
     tx: Transaction, req: TransactionEditRequest, actor_id: int
-) -> None:
+) -> bool:
+    paid = tx.payment_status in ("paid","closed")
+    changed = tx.amount_cents != req.new_amount_cents
+    if paid and (tx.type != req.new_type or not req.new_settled):
+        flash("已付款流水不能直接改变类型或取消结算，请先核对付款。","warning")
+        return False
     tx.type = req.new_type
     tx.amount_cents = int(req.new_amount_cents)
     tx.occur_date = req.new_occur_date
@@ -54,7 +59,8 @@ def _execute_transaction_edit_request(
     tx.note = req.new_note
     if tx.type != TransactionType.EXPENSE.value:
         tx.is_vat_payment = False
-    _sync_paid_amount_after_edit(tx)
+    if changed:
+        _sync_paid_amount_after_edit(tx)
     _apply_invoice_change_from_edit_request(tx, req, actor_id)
     req.status = "executed"
     req.executed_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -67,6 +73,7 @@ def _execute_transaction_edit_request(
         f"¥{format_cents(int(req.new_amount_cents))}，{req.new_occur_date}",
         detail=f"request_id={req.id}",
     )
+    return True
 
 
 def _execute_transaction_delete_request(
@@ -685,6 +692,9 @@ def transactions_list():
             flash("你不是该项目成员，无权按该项目筛选。", "danger")
             return redirect(url_for("main.transactions_list"))
         q = q.filter(Transaction.project_id == project_id)
+    from ..services.ledger_view import filtered, summary
+    q = filtered(q,request.args)
+    incoming,outgoing = summary(q)
     page = request.args.get("page", 1, type=int) or 1
     page = max(page, 1)
     pagination = (
@@ -751,7 +761,7 @@ def transactions_list():
 
     return render_template(
         "transactions_list.html",
-        transactions=txs,
+        transactions=txs, incoming=incoming, outgoing=outgoing,
         pagination=pagination,
         edit_req_by_tx=edit_req_by_tx,
         edit_ready_by_tx=edit_ready_by_tx,
@@ -1312,9 +1322,18 @@ def transactions_edit(transaction_id: int):
             return _render_edit_form()
         # 保护分红流水标记：编辑时自动保留 [DIVIDEND] 前缀
         raw_note = form.note.data or None
-        if raw_note and (tx.note or "").startswith("[DIVIDEND]") and not raw_note.startswith("[DIVIDEND]"):
-            raw_note = f"[DIVIDEND] {raw_note}"
+        if (tx.note or "").startswith("[DIVIDEND]"):
+            if (form.type.data != tx.type or not form.settled.data
+                    or yuan_to_cents(form.amount_yuan.data) != tx.amount_cents
+                    or form.recipient_user_id.data):
+                flash("分配流水须与人员明细一致，不能通过普通编辑修改金额、人员或结算状态", "warning")
+                return redirect(request.path)
+            if not (raw_note or "").startswith("[DIVIDEND]"):
+                raw_note = f"[DIVIDEND] {raw_note or ''}"
         recipient_uid = int(form.recipient_user_id.data or 0)
+        if tx.payment_status in ("paid","closed") and (not form.settled.data or form.type.data != tx.type):
+            flash("已结算流水不可取消结算或改变类型","warning")
+            return redirect(request.path)
         new_amount_cents = yuan_to_cents(form.amount_yuan.data)
         new_invoice_status = None
         new_invoice_data = None
@@ -1554,7 +1573,9 @@ def transactions_edit_approve(transaction_id: int):
         detail=f"request_id={req.id}",
     )
     if result.state.is_approved:
-        _execute_transaction_edit_request(tx, req, current_user.id)
+        if not _execute_transaction_edit_request(tx, req, current_user.id):
+            db.session.rollback()
+            return redirect(url_for("main.project_detail", project_id=tx.project_id))
     db.session.commit()
     flash(_approval_success_message(result), "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))
@@ -1584,7 +1605,9 @@ def transactions_edit_execute(transaction_id: int):
         )
         return redirect(url_for("main.project_detail", project_id=tx.project_id))
 
-    _execute_transaction_edit_request(tx, req, current_user.id)
+    if not _execute_transaction_edit_request(tx, req, current_user.id):
+        db.session.rollback()
+        return redirect(url_for("main.project_detail", project_id=tx.project_id))
     db.session.commit()
     flash("流水修改已生效", "success")
     return redirect(url_for("main.project_detail", project_id=tx.project_id))

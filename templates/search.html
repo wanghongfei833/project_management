@@ -66,7 +66,7 @@
                 {% if not t.settled %}<span class="badge text-bg-warning">未到账</span>{% endif %}
                 {% if t.is_void %}<span class="badge text-bg-secondary">已作废</span>{% elif t.status == 'pending' %}<span class="badge text-bg-warning">待审核</span>{% endif %}
               </td>
-              <td class="text-end fw-semibold">¥ {{ t.amount_cents|money }}</td>
+              <td class="text-end fw-semibold">¥ {{ (t.paid_amount_cents if t.settled and t.paid_amount_cents is not none else t.amount_cents)|money }}{% if t.settled and t.paid_amount_cents is not none and t.paid_amount_cents!=t.amount_cents %} <small class="text-muted">申请 ¥{{t.amount_cents|money}}</small>{% endif %}</td>
               <td class="small">{{ t.counterparty or '—' }}</td>
               <td class="small text-truncate" style="max-width:280px;">{{ t.note or '' }}</td>
               <td class="text-end">
@@ -97,7 +97,7 @@
             <tr>
               <td class="small">{{ t.occur_date }}</td>
               <td class="small">{{ t.project.name if t.project else '—' }}</td>
-              <td class="text-end">¥ {{ t.amount_cents|money }}</td>
+              <td class="text-end">¥ {{ (t.paid_amount_cents if t.settled and t.paid_amount_cents is not none else t.amount_cents)|money }}{% if t.settled and t.paid_amount_cents is not none and t.paid_amount_cents!=t.amount_cents %} <small class="text-muted">申请 ¥{{t.amount_cents|money}}</small>{% endif %}</td>
               <td>
                 <a href="#" class="text-decoration-none d-inline-flex align-items-center gap-1"
                    data-receipt-title="流水 #{{ t.id }} 的凭证" data-receipts='{{ items|tojson }}'>

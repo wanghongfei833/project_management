@@ -118,6 +118,8 @@ def dashboard():
     ended_rows = []
     active_count = 0
     ended_count = 0
+    from ..services.sharing import settlement
+    safe_total = tax_total = reserve_total = 0
     for p in projects:
         if p.status == "open":
             active_count += 1
@@ -137,6 +139,10 @@ def dashboard():
         received_gross = int(received_gross or 0)
         link_summary = project_link_summary(int(p.id))
         expected_total_cents = int(link_summary.total_receivable_cents)
+        own_net = build_project_finance(
+            p, expected_total_cents=link_summary.base_receivable_cents,
+            received_settled_income_bank_cents=received_gross,
+            broker_paid_cents=broker_paid_by_project.get(int(p.id),0))["received_net_cents"]
         if link_summary.children:
             received_gross = int(link_summary.total_received_cents)
         fin = build_project_finance(
@@ -149,13 +155,19 @@ def dashboard():
         # 已终止项目：计算分红数据
         div_paid = 0
         div_remaining = 0
+        if p.status != "closed":
+            plan = settlement(p)
+            tax_total += plan.tax
+            reserve_total += plan.reserve
+            if p.can_dividend:
+                safe_total += plan.safe
         if p.status != "open" and p.can_dividend:
             dm = dividend_metrics(p.id, received_net_cents=int(fin["received_net_cents"]))
             div_paid = dm.paid_cents
-            div_remaining = dm.remaining_cents
+            div_remaining = plan.safe if p.status!="closed" else 0
 
         row = {
-            "project": p,
+            "project": p, "own_net": own_net,
             "expected_total_cents": expected_total_cents,
             "expected_net_cents": fin["expected_net_cents"],
             "received_cents": fin["received_bank_income_cents"],
@@ -178,7 +190,7 @@ def dashboard():
     ended_rows.sort(key=lambda r: (0 if r["dividend_remaining"] > 0 else 1, r["project"].id or 0), reverse=True)
 
     # 汇总已终止项目财务
-    ended_total_income = sum(r["received_net_cents"] for r in ended_rows)
+    ended_total_income = sum(r["own_net"] for r in ended_rows)
     ended_total_expense = sum(
         int(
             db.session.query(db.func.coalesce(db.func.sum(expense_cash_expr()), 0))
@@ -230,7 +242,7 @@ def dashboard():
 
     # 可分配盈余：全部项目利润合计（不含分红支出）
     surplus_cents = sum(
-        r["received_net_cents"] - max(
+        r["own_net"] - max(
             int(db.session.query(db.func.coalesce(db.func.sum(expense_cash_expr()), 0))
                .filter(Transaction.project_id == r["project"].id, Transaction.type == "expense",
                        Transaction.settled.is_(True), Transaction.is_void.is_(False),
@@ -246,7 +258,7 @@ def dashboard():
     )
 
     return render_template(
-        "dashboard.html",
+        "dashboard.html", safe_total=safe_total, tax_total=tax_total, reserve_total=reserve_total,
         income_cents=int(income_cents),
         expense_cents=int(expense_cents),
         net_cents=int(income_cents) - int(expense_cents),

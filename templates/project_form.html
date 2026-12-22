@@ -122,7 +122,8 @@
             </div>
           {% endfor %}
         </div>
-        <div class="form-text">管理员账号必须在项目内（不可取消勾选）。</div>
+        <div class="form-text">管理员账号必须在项目内（不可取消勾选）。负责人管理付款、到账和回单。</div>
+        {% include "_sharing.html" %}
       </div>
 
       <div class="mb-3">
@@ -164,7 +165,7 @@
   var parentSelect = document.getElementById('parent_project_select');
   if (parentSelect) {
     // 父项目成员映射
-    var parentMembersMap = {{ parent_members_map_json|safe }};
+    var parentMembersMap = {{ parent_members_map_json|default("{}",true)|safe }};
     var allItems = document.querySelectorAll('.member-item');
     var parentSection = document.getElementById('parent_member_section');
     var parentList = document.getElementById('parent_member_list');
@@ -194,18 +195,10 @@
       }
 
       parentSection.style.display = '';
-      var parentHtml = '';
-      var otherHtml = '';
       allItems.forEach(function(item) {
-        var uid = parseInt(item.dataset.userId);
-        if (parentIds.indexOf(uid) !== -1) {
-          parentHtml += item.outerHTML;
-        } else {
-          otherHtml += item.outerHTML;
-        }
+        const dest=parentIds.includes(Number(item.dataset.userId))?parentList:allList;
+        dest.appendChild(item);
       });
-      parentList.innerHTML = parentHtml;
-      allList.innerHTML = otherHtml;
     }
     parentSelect.addEventListener('change', reorganizeMembers);
     // 页面加载时立即执行一次（编辑页面回显）

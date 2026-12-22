@@ -1074,6 +1074,7 @@ class ProjectOutsourcingItem(db.Model):
         nullable=True,
         index=True,
     )
+    child_collects = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
     # 手工外包项使用该金额；关联子项目时实时读取子项目合同金额。
     contract_amount_cents = db.Column(
         db.BigInteger, nullable=False, default=0
@@ -1848,3 +1849,24 @@ class Attachment(db.Model):
     uploaded_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
 
     transaction = db.relationship("Transaction", back_populates="attachments")
+
+
+class ProjectSharing(db.Model):
+    __tablename__ = "project_sharing"
+    project_id = db.Column(db.Integer, db.ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    mode = db.Column(db.String(12), nullable=False)
+    weights = db.Column(db.JSON, nullable=False)
+
+
+class SubmittedOperation(db.Model):
+    __tablename__ = "submitted_operations"
+    token = db.Column(db.String(64), primary_key=True)
+
+
+class SettlementConfirmation(db.Model):
+    __tablename__ = "settlement_confirmations"
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    targets = db.Column(db.JSON, nullable=False)
+    confirmed_by = db.Column(db.Integer)
+    confirmed_at = db.Column(db.DateTime, default=datetime.utcnow)

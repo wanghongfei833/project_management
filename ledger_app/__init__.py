@@ -117,6 +117,28 @@ def create_app():
     from .routes import bp as main_bp
 
     app.register_blueprint(main_bp)
+    from .services.sharing import policy
+    app.jinja_env.globals["share_policy"] = policy
+
+    from flask import request, flash, redirect, url_for
+    from .models import SubmittedOperation
+    from sqlalchemy.exc import IntegrityError
+
+    @app.before_request
+    def prevent_repeat():
+        if request.method != "POST":
+            return
+        token = request.form.get("operation_token", "")
+        if len(token) != 36:
+            return
+        # 与账务更新同一事务，未提交或校验失败时随请求回滚。
+        try:
+            db.session.add(SubmittedOperation(token=token))
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            flash("此操作已处理，请核对原记录。", "warning")
+            return redirect(url_for("main.dashboard"))
 
     @app.context_processor
     def inject_nav_flags():

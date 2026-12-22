@@ -241,7 +241,8 @@ def project_closure_check(project: Project) -> ProjectClosureCheck:
         dm = dividend_metrics(
             pid, received_net_cents=int(finance["received_net_cents"])
         )
-        check.dividend_remaining_cents = int(dm.remaining_cents)
+        from ..services.sharing import settlement
+        check.dividend_remaining_cents = settlement(project).safe
         if check.dividend_remaining_cents > 0:
             check.errors.append(
                 f"还有分红未完成 ¥{format_cents(check.dividend_remaining_cents)}"

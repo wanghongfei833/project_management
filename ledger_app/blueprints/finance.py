@@ -78,7 +78,7 @@ def finance_pay(transaction_id: int):
     if not can_pay_for_project(tx.project_id):
         flash("只有项目负责人、管理员或财务可以打款", "danger")
         return redirect(url_for("main.dashboard"))
-    if tx.settled or tx.payment_status not in (PAYMENT_APPROVED, PAYMENT_PENDING):
+    if tx.status != "active" or tx.settled or tx.payment_status not in (PAYMENT_APPROVED, PAYMENT_PENDING):
         flash("该笔不是「已批准待付款」状态，无法打款", "warning")
         return redirect(url_for("main.finance_page"))
 
@@ -92,8 +92,19 @@ def finance_pay(transaction_id: int):
         flash("实付金额必须大于 0", "warning")
         return redirect(url_for("main.finance_page", focus=tx.id))
 
+    if paid_cents > tx.amount_cents and request.form.get("confirm_over") != "yes":
+        flash("实际付款超过申请金额，请确认超额后重试","warning")
+        return redirect(url_for("main.finance_page", focus=tx.id))
     method = (request.form.get("payment_method") or "银行转账").strip()[:32]
     note = (request.form.get("pay_note") or "").strip()
+    # 领取本次付款登记权。另一页已处理时，条件更新不命中。
+    claimed = Transaction.query.filter_by(id=tx.id, settled=False, status="active",
+        is_void=False, payment_status=tx.payment_status).update(
+            {Transaction.settled: True}, synchronize_session=False)
+    if not claimed:
+        db.session.rollback()
+        flash("该笔付款已处理，请刷新核对", "warning")
+        return redirect(url_for("main.finance_page"))
     requested_account = (request.form.get("fund_account") or "").strip()
     if requested_account in {
         FundAccount.PUBLIC.value,

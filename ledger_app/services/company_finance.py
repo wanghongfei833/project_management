@@ -88,6 +88,11 @@ class ProjectProfitRow:
     dividend_tax_rate: Decimal
     taxpayer_type: str
     input_vat_deductible: bool
+    corporate_rate: Decimal = Decimal(0)
+
+    @property
+    def estimated_cit(self):
+        return _round_money(max(0,self.operating_profit_cents)*self.corporate_rate)
 
 
 @dataclass(frozen=True)
@@ -192,6 +197,7 @@ def _project_profit_row(
     default_vat_rate: Decimal,
     dividend_tax_rate: Decimal,
     input_vat_deductible: bool,
+    corporate_rate: Decimal = Decimal(0),
 ) -> ProjectProfitRow:
     gross_revenue = 0
     revenue_ex_vat = 0
@@ -328,6 +334,7 @@ def _project_profit_row(
         surtax_rate=surtax_rate,
         dividend_tax_rate=dividend_tax_rate,
         taxpayer_type=taxpayer_type,
+        corporate_rate=corporate_rate,
         input_vat_deductible=allows_input_vat,
     )
 
@@ -377,6 +384,7 @@ def project_profit_row(
         tax_by_tx,
         taxpayer_type=profile.taxpayer_type or company.taxpayer_type,
         surtax_rate=surtax_rate,
+        corporate_rate=Decimal(profile.corporate_income_tax_rate or 0),
         default_vat_rate=Decimal(profile.default_vat_rate or 0),
         dividend_tax_rate=Decimal(profile.dividend_tax_rate or 0),
         input_vat_deductible=bool(
@@ -443,6 +451,7 @@ def company_profit_report(
                 tax_by_tx,
                 taxpayer_type=taxpayer_type,
                 surtax_rate=surtax_rate,
+                corporate_rate=cit_rate,
                 default_vat_rate=default_vat_rate,
                 dividend_tax_rate=dividend_tax_rate,
                 input_vat_deductible=input_vat_deductible,
@@ -641,6 +650,7 @@ def equal_cash_distribution_estimate(
     members,
     public_cents: int,
     pool_cents: int,
+    due=None,
 ) -> EqualCashDistributionSummary:
     """资金池直接均分；公户金额应先由调用方扣除税费预留。"""
     eligible = sorted(
@@ -654,6 +664,11 @@ def equal_cash_distribution_estimate(
     )
     public_shares = _equal_cents(public_cents, len(eligible))
     pool_shares = _equal_cents(pool_cents, len(eligible))
+    if due is not None:
+        from .sharing import split
+        pub = split(min(public_cents, sum(due.values())), due)
+        public_shares = [pub.get(u.id, 0) for u in eligible]
+        pool_shares = [due[u.id]-pub.get(u.id, 0) for u in eligible]
     rows = [
         EqualCashDistributionRow(
             user_id=int(getattr(member, "id", 0) or 0) or None,

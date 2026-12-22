@@ -2350,6 +2350,13 @@ def _migration_0019_vat_payment_income_links() -> None:
     db.session.commit()
 
 
+def _migration_0020_outsourcing_collection():
+    if not _column_exists("project_outsourcing_items", "child_collects"):
+        db.session.execute(text(
+            "ALTER TABLE project_outsourcing_items ADD COLUMN child_collects BOOLEAN NOT NULL DEFAULT 0"
+        ))
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
     ("0001", "历史建表/补列汇总（v0 → 2026-10 的全部列与表）", _migration_0001_historical_catchup),
     ("0002", "付款闭环：users.is_finance + transactions 付款/回单字段", _migration_0002_payment_workflow),
@@ -2414,6 +2421,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[], None]]] = [
         "增值税缴款关联收入流水与实际附加税率",
         _migration_0019_vat_payment_income_links,
     ),
+    ("0020", "外包关联项目独立收款标记", _migration_0020_outsourcing_collection),
 ]
 
 
