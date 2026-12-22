@@ -38,24 +38,10 @@
   }
   .project-hero {
     position: relative;
-    overflow: hidden;
-    color: #fff;
-    border-radius: 18px;
-    padding: 1.5rem;
-    background:
-      radial-gradient(circle at 90% 15%, rgba(255, 255, 255, .14), transparent 28%),
-      linear-gradient(135deg, #173955 0%, #285f88 100%);
-    box-shadow: 0 12px 34px rgba(23, 57, 85, .18);
-  }
-  .project-hero::after {
-    content: "";
-    position: absolute;
-    width: 260px;
-    height: 260px;
-    border: 42px solid rgba(255, 255, 255, .055);
-    border-radius: 50%;
-    right: -100px;
-    bottom: -155px;
+    color:#fff;
+    border-radius:15px;
+    padding:20px 24px;
+    background:linear-gradient(115deg,#14384e,#135d5c);
   }
   .project-hero-content {
     position: relative;
@@ -74,6 +60,7 @@
     font-size: 1.45rem;
   }
   .project-title {
+    color:white;overflow-wrap:anywhere;
     font-size: 1.55rem;
     line-height: 1.25;
     font-weight: 700;
@@ -144,7 +131,7 @@
   }
   .project-anchor-nav {
     position: sticky;
-    top: .6rem;
+    top: calc(var(--bar) + 4px);
     z-index: 20;
     display: flex;
     gap: .25rem;
@@ -204,7 +191,7 @@
   }
   .project-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: .8rem;
   }
   .project-kpi {
@@ -217,16 +204,27 @@
     background: #fff;
     box-shadow: 0 4px 16px rgba(23, 32, 51, .045);
   }
-  .project-kpi::after {
-    content: "";
-    position: absolute;
-    width: 52px;
-    height: 52px;
-    right: -16px;
-    top: -16px;
-    border-radius: 50%;
-    background: var(--kpi-soft, #eef3f7);
-  }
+  .project-kpi.is-amber{background:#fffbf2;border-color:#f1dfb5}
+  .project-kpi .profit-detail-btn{flex-shrink:0;white-space:nowrap;font-size:12px;min-height:28px}
+  .project-hero-actions .btn-outline-light{border-color:#ffffff6b}
+  .project-hero-actions .btn-success{background:#0a796d;border-color:#58b0a5}
+  .project-workspace .project-kpi-note{font-size:12px;color:#5c7186}
+  .project-workspace .project-kpi-value{font-size:clamp(17px,1.55vw,23px);overflow-wrap:anywhere;white-space:normal}
+  .project-anchor-nav a:hover{text-decoration:none!important}
+  .project-kpi-grid .project-kpi{padding:15px 17px;min-height:106px}
+  .project-workspace .project-hero-content:has(.dropdown-menu.show){z-index:30}
+  .project-workspace .project-hero-content .badge.text-bg-light{background:#ffffff1a!important;border-color:#ffffff54!important;color:#fff!important;border-radius:10px}
+  .project-workspace .project-hero .project-avatar{background:#ffffff12}
+  .project-workspace .project-kpi-note span{display:inline-block}
+  .project-workspace .project-kpi-value,.project-workspace .project-mini-stat .value{overflow-wrap:anywhere}
+  .project-workspace .summary-links{padding:12px 0;align-items:center}
+  .summary-links a{padding:6px 10px;border:1px solid #dce5ed;border-radius:7px;background:white;color:#066b61;font-size:13px}
+  .summary-links span{width:100%;color:#53677a}
+  .project-hero::after{display:none}
+  .project-workspace .project-hero-content>div:first-child{min-width:0;max-width:100%}
+  .project-anchor-nav+[role],[data-project-tab]{scroll-margin-top:120px}
+  .project-workspace .project-anchor-nav a.active{background:#08786d;box-shadow:none}
+  .project-workspace .project-anchor-nav{box-shadow:0 2px 5px #182b4107}
   .project-kpi-label {
     color: var(--project-muted);
     font-size: .76rem;
@@ -624,11 +622,35 @@
     .project-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 767.98px) {
-    .project-kpi-grid, .project-mini-grid { grid-template-columns: 1fr; }
+    .project-mini-grid{grid-template-columns:1fr}
+    .project-hero .project-avatar{display:none}
+    .project-workspace .project-hero{padding:16px}
+    .project-workspace .project-hero-content{gap:14px!important}
+    .project-workspace .project-hero-actions{gap:6px}
+    .project-hero-actions .btn.btn-sm{padding:.4rem .53rem}
+    .project-hero-actions .btn .bi{display:none}
+    .project-meta-strip{gap:6px 14px;margin-top:12px;padding-top:12px}
+    .project-workspace .project-anchor-nav{gap:0;justify-content:space-between}
+    .project-anchor-nav a{padding:.55rem .44rem;font-size:13px}
+    .project-anchor-nav i{display:none}
+    .project-kpi-grid{gap:8px}
+    .project-kpi-grid .project-kpi{padding:12px}
+    .project-kpi-grid .project-kpi-label{font-size:12px}
+    .project-kpi-grid .project-kpi-value{font-size:clamp(14px,4.1vw,18px)}
+    .project-kpi-grid .project-kpi.is-amber{grid-column:1/-1}
+    .project-kpi-grid .project-kpi:nth-child(3){grid-column:1/-1;min-height:auto;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px}
+    .project-kpi-grid .project-kpi:nth-child(3) .project-kpi-value{margin:0}
+    .project-kpi .profit-detail-btn{min-height:32px}
+    .project-workspace .profit-calc-table tr{display:grid;grid-template-columns:1fr auto}
+    .project-workspace .profit-calc-table td{width:auto;text-align:left}
+    .project-workspace .profit-calc-table .calc-note{grid-column:1/-1}
+    .project-workspace .project-panel-body{padding:12px}
+    .project-workspace .project-panel-header{flex-wrap:wrap}
+    .project-workspace .project-title{font-size:19px}
     .project-mini-grid.three { grid-template-columns: 1fr; }
     .project-hero { padding: 1.1rem; }
     .project-title { font-size: 1.25rem; }
-    .project-anchor-nav { top: .25rem; }
+
   }
 </style>
 
@@ -636,7 +658,7 @@
   <div class="project-breadcrumb">
     <a href="{{ url_for('main.dashboard') }}"><i class="bi bi-house-door me-1"></i>首页</a>
     <i class="bi bi-chevron-right"></i>
-    <a href="{{ url_for('main.projects_list') }}">项目</a>
+    <a href="{{ url_for('main.dashboard') }}#ongoing">项目</a>
     <i class="bi bi-chevron-right"></i>
     <span class="text-truncate">{{ project.name }}</span>
   </div>
@@ -852,10 +874,10 @@
               </button>
             </div>
             <div class="project-kpi-value">¥ {{ cash_distribution_total_cents|money }}</div>
-            <div class="project-kpi-note">当前现金 ¥ {{ available_fund_cents|money }} · 剩余税费预留 ¥ {{ project_tax.total_reserve_cents|money }} · 外包预留 ¥ {{plan.reserve|money}}{% if plan.shortfall %} · 缺口 ¥{{plan.shortfall|money}}{% endif %}</div>
+            <div class="project-kpi-note"><span>当前现金 ¥ {{ available_fund_cents|money }}</span> · <span>剩余税费预留 ¥ {{ project_tax.total_reserve_cents|money }}</span> · <span>外包预留 ¥ {{plan.reserve|money}}</span>{% if plan.shortfall %} · 缺口 ¥{{plan.shortfall|money}}{% endif %}</div>
           </div>
         </div>
-        <div class="small mt-2 d-flex flex-wrap gap-2">
+        <div class="small d-flex flex-wrap gap-2 summary-links">
         <a href="{{url_for('main.transactions_list',project_id=project.id,state='paid')}}">本项目余额 ¥{{plan.funds.total_cents|money}} · 查看收支</a>
         {% if can_manage_outsourcing %}<a href="{{url_for('main.project_outsourcing_page',project_id=project.id)}}">外包付款明细</a>{% endif %}
         {% if link_summary.children and is_admin %}<span>本项目合同 ¥{{link_summary.base_receivable_cents|money}} · 含直接关联合同 ¥{{link_summary.total_receivable_cents|money}} · 合并回款 ¥{{link_summary.total_received_cents|money}}（分配仅按本项目）</span>{% endif %}
@@ -1940,7 +1962,9 @@
       var pane = document.querySelector(target);
       if (!pane) return false;
       projectTabs.forEach(function (item) {
-        item.classList.toggle('active', item.getAttribute('href') === target);
+        const active=item.getAttribute('href')===target;
+        item.classList.toggle('active',active);
+        item.setAttribute('aria-selected',String(active));
       });
       projectPanes.forEach(function (item) {
         item.classList.toggle('active', item === pane);
@@ -1998,6 +2022,11 @@
         event.preventDefault();
         var target = trigger.getAttribute('href');
         if (!showProjectTab(target)) return;
+        const bar=trigger.closest('nav');
+        if(bar.getBoundingClientRect().top < document.querySelector('.desk-top').offsetHeight+8){
+          document.querySelector(target).scrollIntoView({block:'start'});
+          window.scrollBy(0,-bar.offsetHeight);
+        }
         if (window.history && window.history.replaceState) {
           window.history.replaceState(null, '', target);
         }

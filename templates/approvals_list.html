@@ -7,7 +7,7 @@
       <div class="text-muted small">普通成员全员同意后生效；负责人/管理员可另用管理审核直接通过</div>
     </div>
     <span class="badge {% if pending_count %}text-bg-danger{% else %}text-bg-success{% endif %} fs-6">
-      {{ pending_count }} 待处理
+      {{ pending_count }} 项审批待处理
     </span>
   </div>
 
@@ -17,7 +17,7 @@
     </div>
   {% else %}
     <div class="alert alert-success shadow-sm">
-      <i class="bi bi-check-circle me-2"></i>目前没有需要你处理的申请。
+      <i class="bi bi-check-circle me-2"></i>暂无待审批申请。
     </div>
   {% endif %}
 

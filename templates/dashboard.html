@@ -106,60 +106,24 @@
     background: #bf7600;
     font-size: .68rem;
   }
-  .dashboard-kpis {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: .8rem;
-    margin-bottom: 1rem;
-  }
-  .dashboard-kpi {
-    position: relative;
-    overflow: hidden;
-    min-height: 126px;
-    padding: 1rem;
-    border: 1px solid var(--dash-line);
-    border-radius: 14px;
-    background: #fff;
-    box-shadow: 0 4px 16px rgba(23, 32, 51, .045);
-  }
-  .dashboard-kpi::after {
-    content: "";
-    position: absolute;
-    width: 60px;
-    height: 60px;
-    right: -20px;
-    top: -20px;
-    border-radius: 50%;
-    background: var(--kpi-soft, #edf3f7);
-  }
-  .dashboard-kpi-icon {
-    display: inline-flex;
-    width: 32px;
-    height: 32px;
-    align-items: center;
-    justify-content: center;
-    margin-bottom: .55rem;
-    color: var(--kpi-color, var(--dash-primary));
-    border-radius: 9px;
-    background: var(--kpi-soft, #edf3f7);
-  }
-  .dashboard-kpi-label {
-    color: var(--dash-muted);
-    font-size: .75rem;
-    font-weight: 600;
-  }
-  .dashboard-kpi-value {
-    margin-top: .25rem;
-    color: var(--kpi-color, var(--dash-ink));
-    font-size: 1.35rem;
-    font-weight: 750;
-    letter-spacing: -.02em;
-  }
-  .dashboard-kpi-note {
-    margin-top: .35rem;
-    color: #8b95a1;
-    font-size: .7rem;
-  }
+
+  .overview-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:16px}
+  .reserve-panel{padding:21px 24px;border-radius:15px;background:linear-gradient(115deg,#114556,#10655f);color:#d9f2ed;display:flex;flex-direction:column;justify-content:center;position:relative;overflow:hidden}
+  .reserve-panel::before{content:"";position:absolute;top:-95px;right:-100px;border:1px solid #aeede224;width:265px;height:265px;border-radius:50%;box-shadow:0 0 0 23px #ffffff05,0 0 0 47px #ffffff05,0 0 0 71px #ffffff05;pointer-events:none}
+  .reserve-number{font-size:clamp(25px,2.55vw,38px);letter-spacing:-.7px;font-weight:650;color:white;line-height:1.25;margin:6px 0 18px;overflow-wrap:anywhere}
+  .reserve-split{display:grid;grid-template-columns:1fr 1fr;font-size:12px;gap:12px;color:#c3e1e1}
+  .reserve-split b{display:block;color:#fff;font-weight:600;font-size:clamp(14px,1.18vw,17px);overflow-wrap:anywhere}
+  .reserve-foot{border-top:1px solid #ffffff30;padding-top:12px;margin-top:16px;display:flex;font-size:12px;justify-content:space-between;gap:8px}
+  .reserve-foot a{color:white;white-space:nowrap}
+  .dashboard-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .dashboard-kpi{padding:14px 19px;min-width:0;position:relative;display:flex;flex-direction:column;justify-content:center}
+  .dashboard-kpi:nth-child(odd){border-right:1px solid var(--line)}
+  .dashboard-kpi:nth-child(-n+2){border-bottom:1px solid var(--line)}
+  a.dashboard-kpi:hover{background:#f5fafa;text-decoration:none!important}
+  .dashboard-kpi-icon{position:absolute;top:14px;right:16px;width:30px;height:30px;border-radius:9px;background:var(--kpi-soft);color:var(--kpi-color);display:grid;place-items:center;font-size:16px}
+  .dashboard-kpi-label{font-weight:600;color:#476078;font-size:13px}
+  .dashboard-kpi-value{font-size:clamp(18px,1.6vw,26px);color:var(--ink);font-weight:650;line-height:1.4;margin:3px 0;overflow-wrap:anywhere}
+  .dashboard-kpi-note{font-size:12px;color:var(--muted)}
   .dashboard-kpi.income { --kpi-soft: #e4f5ec; --kpi-color: var(--dash-green); }
   .dashboard-kpi.expense { --kpi-soft: #fbe9eb; --kpi-color: var(--dash-red); }
   .dashboard-kpi.surplus { --kpi-soft: #e8f1f8; --kpi-color: var(--dash-primary); }
@@ -540,16 +504,46 @@
     .dashboard-project-metrics,
     .dashboard-project-metrics.is-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
+
+  .dashboard-workspace .dashboard-title{font-size:24px;letter-spacing:0}
+  .dashboard-workspace .dashboard-todo{padding:9px 15px;gap:8px;border-width:1px;background:#fff9ea;border-radius:10px}
+  .dashboard-todo .btn-outline-warning{background:none;border:none;color:#92610f}
+  .dashboard-todo-items{margin-left:auto}
+  .dashboard-section-head h2{display:flex;align-items:center;gap:10px}
+  .dashboard-workspace .dashboard-project-row:hover{text-decoration:none!important}
+  .dashboard-workspace .dashboard-search{max-width:210px;width:185px}
+  .dashboard-workspace .dashboard-section-head{align-items:center}
+  .dashboard-workspace .dashboard-project-metric .label,.dashboard-workspace .dashboard-project-metric .sub,
+  .dashboard-workspace .dashboard-project-meta,.dashboard-workspace .dashboard-project-progress-head{font-size:12px}
+  .dashboard-workspace .dashboard-project-metric .value{font-size:15px}
+  .dashboard-workspace .dashboard-project-row{padding-block:14px}
+  .dashboard-workspace .dashboard-project-name{font-size:15px}
+  .dashboard-workspace .dashboard-progress-track span{background:#0f8d80}
+  @media(max-width:820px){
+    .overview-grid{grid-template-columns:minmax(0,1fr);gap:10px}
+    .dashboard-workspace .dashboard-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .reserve-panel{padding:18px}
+    .reserve-number{margin-bottom:14px}
+    .dashboard-workspace .dashboard-kpi{padding:12px;min-height:0}
+    .dashboard-kpi-icon,.dashboard-subtitle:empty{display:none}
+    .dashboard-kpi-note{font-size:11px}
+    .dashboard-kpi-value{font-size:clamp(14px,4vw,19px)}
+    .dashboard-head{gap:10px;align-items:center}
+    .dashboard-workspace .dashboard-todo{padding:8px;gap:4px}
+    .dashboard-todo-title{font-size:12px}
+    .dashboard-workspace .dashboard-todo-items{gap:5px}
+    .dashboard-todo-items .btn{padding:.3rem;font-size:12px}
+    .dashboard-workspace .dashboard-project-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .dashboard-workspace .dashboard-project-metric .value{white-space:normal;overflow-wrap:anywhere}
+    .dashboard-workspace .dashboard-search{max-width:155px}
+  }
 </style>
 
 <div class="dashboard-workspace">
   <header class="dashboard-head">
     <div>
-      <div class="dashboard-eyebrow">Project Ledger · 经营总览</div>
-      <h1 class="dashboard-title">仪表盘</h1>
-      <div class="dashboard-subtitle">
-        {% if active_company %}{{ active_company.name }} · {% endif %}快速查看资金、回款、待办和项目经营情况。
-      </div>
+      <h1 class="dashboard-title">经营总览</h1>
+      <div class="dashboard-subtitle">{{ active_company.name if active_company else '项目账本' }}</div>
     </div>
     <div class="dashboard-actions">
       <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.projects_new') }}"><i class="bi bi-plus-lg me-1"></i>新建项目</a>
@@ -581,107 +575,57 @@
     </div>
   {% endif %}
 
-  <section class="card p-3 mb-3">
-    <div class="d-flex justify-content-between align-items-center flex-wrap mb-2"><strong>未关闭项目 · 资金预留</strong>
-      <a href="{{url_for('main.personal_earnings',view='expected')}}">查看个人收益 →</a></div>
-    <div class="row g-2">{% for label,n in [('税费预留',tax_total),('外包待付预留',reserve_total),('各项目安全可分配合计',safe_total)] %}
-    <div class="col-sm-4"><small class="text-muted">{{label}}</small><div class="fs-5 fw-semibold {{'text-success' if loop.last}}">¥ {{n|money}}</div></div>{% endfor %}</div>
-    <small class="text-muted">按各项目独立账户核算，未抵销项目间的资金缺口。分配合计只包含启用分红的项目。</small>
-  </section>
+  <section class="overview-grid" aria-label="经营指标">
+    <div class="reserve-panel">
+      <div><i class="bi bi-wallet2 me-2"></i>安全可分配合计</div>
+      <strong class="reserve-number">¥ {{safe_total|money}}</strong>
+      <div class="reserve-split">
+        <div>税费预留<b>¥ {{tax_total|money}}</b></div>
+        <div>外包待付预留<b>¥ {{reserve_total|money}}</b></div>
+      </div>
+      <div class="reserve-foot">
+        <details><summary>未关闭项目 · 计算范围</summary>
+        按各项目独立账户核算，未抵销项目间的资金缺口。可分配合计只包含启用分红的项目。</details>
+        <a href="{{ url_for('main.personal_earnings',view='expected') }}">个人收益 <i class="bi bi-arrow-up-right"></i></a>
+      </div>
+    </div>
   <div class="dashboard-kpis">
-    <div class="dashboard-kpi income">
+    <a href="{{ url_for('main.transactions_list',kind='income',state='paid') }}" class="dashboard-kpi income" title="查看已到账收入流水">
       <div class="dashboard-kpi-icon"><i class="bi bi-arrow-down-left"></i></div>
       <div class="dashboard-kpi-label">累计入账</div>
       <div class="dashboard-kpi-value">¥ {{ income_cents|money }}</div>
       <div class="dashboard-kpi-note">已到账收入流水</div>
-    </div>
-    <div class="dashboard-kpi expense">
+    </a>
+    <a href="{{ url_for('main.transactions_list',kind='expense',state='paid') }}" class="dashboard-kpi expense" title="查看已付款支出流水">
       <div class="dashboard-kpi-icon"><i class="bi bi-arrow-up-right"></i></div>
       <div class="dashboard-kpi-label">累计支出</div>
       <div class="dashboard-kpi-value">¥ {{ expense_cents|money }}</div>
       <div class="dashboard-kpi-note">财务已付款金额</div>
-    </div>
+    </a>
     <div class="dashboard-kpi surplus">
       <div class="dashboard-kpi-icon"><i class="bi bi-cash-stack"></i></div>
-      <div class="dashboard-kpi-label">可分配盈余</div>
+      <div class="dashboard-kpi-label">进行中项目盈余</div>
       <div class="dashboard-kpi-value">¥ {{ (surplus_cents or 0)|money }}</div>
       <div class="dashboard-kpi-note">进行中项目利润，不含分红支出</div>
     </div>
-    <div class="dashboard-kpi projects">
+    <a href="#ongoing" class="dashboard-kpi projects">
       <div class="dashboard-kpi-icon"><i class="bi bi-folder2-open"></i></div>
       <div class="dashboard-kpi-label">项目概况</div>
       <div class="dashboard-kpi-value">{{ active_count }} <span style="font-size:.8rem;font-weight:600;">进行中</span></div>
       <div class="dashboard-kpi-note">{{ ended_count }} 个完工/关闭项目</div>
-    </div>
+    </a>
   </div>
 
-  <div class="row g-3">
-    <div class="col-lg-6">
-      <div class="dashboard-card">
-        <div class="dashboard-card-header">
-          <div>
-            <div class="dashboard-card-title"><i class="bi bi-bar-chart-line me-1"></i>收支概况</div>
-            <div class="dashboard-card-subtitle">已到账收入与已付款支出对比</div>
-          </div>
-          <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.reports') }}">查看报表</a>
-        </div>
-        <div class="dashboard-chart-wrap">
-          <canvas id="chart-summary"></canvas>
-        </div>
-      </div>
+  </section>
+  <div id="ongoing" class="dashboard-section-head">
+    <h2>进行中项目 <span class="dashboard-badge gray">{{active_count}}</span></h2>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <a href="#collection" class="small">回款与收支 ↓</a>
+      <input id="dashboard-project-search" class="form-control form-control-sm dashboard-search" type="search" aria-label="搜索进行中项目" placeholder="搜索项目名称">
     </div>
-    <div class="col-lg-6">
-      <div class="dashboard-card">
-        <div class="dashboard-card-header">
-          <div>
-            <div class="dashboard-card-title"><i class="bi bi-hourglass-split me-1"></i>未回款重点</div>
-            <div class="dashboard-card-subtitle">进行中项目 Top10 · 按我方净额排序</div>
-          </div>
-          <span class="dashboard-badge blue">{{ top_projects|length }} 个项目</span>
-        </div>
-        <div class="dashboard-rank-list">
-          {% for row in top_projects %}
-            {% set pct = (row.received_net_cents / row.expected_net_cents * 100)|int if row.expected_net_cents > 0 else 0 %}
-            {% set pct = [pct, 100]|min %}
-            <div class="dashboard-rank-row" data-unpaid-project-id="{{ row.project.id }}">
-              <div class="d-flex justify-content-between align-items-center gap-3">
-                <div class="d-flex align-items-center gap-2" style="min-width:0;">
-                  <span class="dashboard-rank-index">{{ loop.index }}</span>
-                  <a class="dashboard-rank-name text-truncate" href="{{ url_for('main.project_detail', project_id=row.project.id) }}" title="{{ row.project.name }}">{{ row.project.name }}</a>
-                  {% if row.has_linked_projects %}<span class="dashboard-badge blue text-nowrap">含关联项目</span>{% endif %}
-                </div>
-                <span class="fw-bold text-danger text-nowrap">¥ {{ row.remaining_net_cash_cents|money }}</span>
-              </div>
-              <div class="d-flex align-items-center gap-2 mt-2">
-                <div class="dashboard-rank-progress"><span style="width:{{ pct }}%;"></span></div>
-                <span class="small text-muted text-nowrap">已收 ¥ {{ row.received_net_cents|money }}</span>
-              </div>
-            </div>
-          {% else %}
-            <div class="dashboard-empty text-success">
-              <i class="bi bi-check-circle me-1"></i>当前进行中项目没有未回款
-            </div>
-          {% endfor %}
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="dashboard-section-head">
-    <div>
-      <h2><i class="bi bi-activity me-1"></i>进行中项目</h2>
-      <p>合同金额统一为客户合同总价；收入与净额按项目规则实时计算。</p>
-    </div>
-    <span class="dashboard-badge gray">{{ active_count }} 个项目</span>
   </div>
   <div class="dashboard-table-card">
-    <div class="dashboard-toolbar">
-      <div class="small text-muted"><i class="bi bi-diagram-3 me-1"></i>项目层级与汇总应收</div>
-      <div class="d-flex align-items-center gap-2 flex-wrap">
-        <span class="small text-muted d-none d-lg-inline">点击整行进入项目</span>
-        <input id="dashboard-project-search" class="form-control form-control-sm dashboard-search" type="search" placeholder="搜索项目名称…">
-      </div>
-    </div>
+    <div class="small text-muted px-3 pt-2">合同金额为客户侧总价，关联项目按层级展示。点击整行进入项目。</div>
     <div class="dashboard-project-list" id="dashboard-project-body">
       {% for item in project_tree_rows %}
         {% set row = item.row %}
@@ -720,7 +664,7 @@
               <span class="value">{% if row %}¥ {{ row.expected_net_cents|money }}{% else %}—{% endif %}</span>
             </div>
             <div class="dashboard-project-metric">
-              <span class="label">我方已收净</span>
+              <span class="label">我方已收净额</span>
               {% if row %}
                 <span class="value text-success">¥ {{ row.received_net_cents|money }}</span>
                 <span class="sub">流水 ¥ {{ row.received_cents|money }}</span>
@@ -729,7 +673,7 @@
               {% endif %}
             </div>
             <div class="dashboard-project-metric">
-              <span class="label">我方未收净</span>
+              <span class="label">我方未收净额</span>
               <span class="value {% if row and row.remaining_net_cash_cents > 0 %}text-danger{% else %}text-muted{% endif %}">
                 {% if row %}¥ {{ row.remaining_net_cash_cents|money }}{% else %}—{% endif %}
               </span>
@@ -794,7 +738,7 @@
               </div>
               <div class="dashboard-project-metrics is-three">
                 <div class="dashboard-project-metric">
-                  <span class="label">我方已收净</span>
+                  <span class="label">我方已收净额</span>
                   <span class="value">¥ {{ row.received_net_cents|money }}</span>
                 </div>
                 <div class="dashboard-project-metric">
@@ -813,6 +757,58 @@
       </div>
     </div>
   {% endif %}
+  <div id="collection" class="row g-3 mt-1">
+    <div class="col-lg-6">
+      <div class="dashboard-card">
+        <div class="dashboard-card-header">
+          <div>
+            <div class="dashboard-card-title"><i class="bi bi-bar-chart-line me-1"></i>收支概况</div>
+            <div class="dashboard-card-subtitle">已到账收入与已付款支出对比</div>
+          </div>
+          <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.reports') }}">查看报表</a>
+        </div>
+        <div class="dashboard-chart-wrap">
+          <canvas id="chart-summary"></canvas>
+        </div>
+      </div>
+    </div>
+    <div class="col-lg-6">
+      <div class="dashboard-card">
+        <div class="dashboard-card-header">
+          <div>
+            <div class="dashboard-card-title"><i class="bi bi-hourglass-split me-1"></i>未回款重点</div>
+            <div class="dashboard-card-subtitle">进行中项目 Top10 · 按我方净额排序</div>
+          </div>
+          <span class="dashboard-badge blue">{{ top_projects|length }} 个项目</span>
+        </div>
+        <div class="dashboard-rank-list">
+          {% for row in top_projects %}
+            {% set pct = (row.received_net_cents / row.expected_net_cents * 100)|int if row.expected_net_cents > 0 else 0 %}
+            {% set pct = [pct, 100]|min %}
+            <div class="dashboard-rank-row" data-unpaid-project-id="{{ row.project.id }}">
+              <div class="d-flex justify-content-between align-items-center gap-3">
+                <div class="d-flex align-items-center gap-2" style="min-width:0;">
+                  <span class="dashboard-rank-index">{{ loop.index }}</span>
+                  <a class="dashboard-rank-name text-truncate" href="{{ url_for('main.project_detail', project_id=row.project.id) }}" title="{{ row.project.name }}">{{ row.project.name }}</a>
+                  {% if row.has_linked_projects %}<span class="dashboard-badge blue text-nowrap">含关联项目</span>{% endif %}
+                </div>
+                <span class="fw-bold text-danger text-nowrap">¥ {{ row.remaining_net_cash_cents|money }}</span>
+              </div>
+              <div class="d-flex align-items-center gap-2 mt-2">
+                <div class="dashboard-rank-progress"><span style="width:{{ pct }}%;"></span></div>
+                <span class="small text-muted text-nowrap">已收 ¥ {{ row.received_net_cents|money }}</span>
+              </div>
+            </div>
+          {% else %}
+            <div class="dashboard-empty text-success">
+              <i class="bi bi-check-circle me-1"></i>当前进行中项目没有未回款
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+
 </div>
 {% endblock %}
 
@@ -827,7 +823,7 @@
         var query = search.value.trim().toLowerCase();
         var visible = 0;
         rows.forEach(function (row) {
-          var matched = !query || row.textContent.toLowerCase().indexOf(query) >= 0;
+          var matched = !query || row.querySelector('.dashboard-project-name').textContent.toLowerCase().includes(query);
           row.classList.toggle('d-none', !matched);
           if (matched) visible += 1;
         });

@@ -3,7 +3,7 @@
 {% block title %}流水 - 项目账本{% endblock %}
 {% block content %}
   <div class="d-flex justify-content-between align-items-center mb-3">
-    <h1 class="h4 mb-0">流水</h1>
+    <h1 class="h4 mb-0">收支流水</h1>
     <div class="d-flex gap-2">
       <a class="btn btn-sm btn-outline-secondary"
          href="{{ url_for('main.export_transactions_csv', **dict(request.args.to_dict(),listed=1)) }}">导出 CSV</a>
@@ -11,34 +11,39 @@
     </div>
   </div>
 
-  <form class="row g-2 align-items-end mb-3" method="get">
-    <div class="col-sm-6 col-md-4">
-      <label class="form-label small text-muted">按项目筛选</label>
-      <select name="project_id" class="form-select form-select-sm">
-        <option value="">全部</option>
-        {% for p in projects %}
-          <option value="{{ p.id }}" {% if current_project_id==p.id %}selected{% endif %}>{{ p.name }}</option>
-        {% endfor %}
-      </select>
+  {% macro dropdown(key,title,choices) %}
+    <label>{{title}}<select class="form-select" name="{{key}}"><option value="">全部</option>
+    {% for value,text in choices %}<option value="{{value}}" {{'selected' if request.args.get(key)==value}}>{{text}}</option>{% endfor %}</select></label>
+  {% endmacro %}
+  <form class="ledger-filter" method="get">
+    <div class="ledger-main">
+      <label>项目<select name="project_id" class="form-select">
+        <option value="">全部项目</option>
+        {% for p in projects %}<option value="{{p.id}}" {{'selected' if current_project_id==p.id}}>{{p.name}}</option>{% endfor %}
+      </select></label>
+      <label>关键词<input class="form-control" type="search" name="term" placeholder="对方、备注、人员或编号" value="{{request.args.get('term','')}}"></label>
+      {{dropdown('kind','收支',[('income','收入'),('expense','支出')])}}
+      {{dropdown('state','结算',[('paid','已结算'),('pending','未结算')])}}
+      <div class="ledger-actions">
+        <button class="btn btn-light" type="button" id="filterMore" aria-controls="advancedFilters">更多筛选 <i class="bi bi-chevron-down"></i></button>
+        <a href="{{request.path}}" class="btn btn-outline-secondary">重置</a>
+        <button class="btn btn-primary" type="submit">查询</button>
+      </div>
     </div>
-    {% for key,label,choices in [
-        ('kind','收支',[('income','收入'),('expense','支出')]),
-        ('account','账户',[('public','公户'),('pool','资金池')]),
-        ('state','结算',[('paid','已结算'),('pending','未结算')]),
-        ('proof','凭证',[('yes','有凭证'),('no','无凭证')])] %}
-      <label class="col-6 col-md-2 small">{{label}}<select name="{{key}}" class="form-select form-select-sm"><option value="">全部</option>
-      {% for value,title in choices %}<option value="{{value}}" {{'selected' if request.args.get(key)==value}}>{{title}}</option>{% endfor %}</select></label>
-    {% endfor %}
-    {% for key,label,type in [('term','对方、备注、人员、编号','text'),('start','开始','date'),('end','结束','date'),('low','最低金额','number'),('high','最高金额','number')] %}
-    <label class="col-6 col-lg-2 small">{{label}}<input class="form-control form-control-sm" type="{{type}}" {{'step=0.01' if type=='number'}} name="{{key}}" value="{{request.args.get(key,'')}}"></label>
-    {% endfor %}
-    <div class="col-auto"><a href="{{request.path}}" class="btn btn-sm btn-light">重置</a>
-      <button class="btn btn-sm btn-outline-secondary" type="submit">筛选</button>
+    <div id="advancedFilters">
+      {{dropdown('account','账户',[('public','公户'),('pool','资金池')])}}
+      {{dropdown('proof','凭证',[('yes','有凭证'),('no','无凭证')])}}
+      {% for key,label,type in [('start','起始日期','date'),('end','截止日期','date'),('low','最低金额（元）','number'),('high','最高金额（元）','number')] %}
+      <label>{{label}}<input class="form-control" type="{{type}}" {{'step=0.01' if type=='number'}} name="{{key}}" value="{{request.args.get(key,'')}}"></label>
+      {% endfor %}
     </div>
   </form>
-
-  <div class="d-flex flex-wrap gap-3 bg-light p-3 rounded mb-2">
-  <span>{{pagination.total}} 笔 · 跨页合计</span><strong class="text-success">实收 ¥{{incoming|money}}</strong><strong class="text-danger">实付 ¥{{outgoing|money}}</strong><strong>净流入 ¥{{(incoming-outgoing)|money}}</strong></div>
+  <div class="ledger-summary">
+    <span>共 <b>{{pagination.total}}</b> 笔 · 跨页合计</span>
+    <span>实收 <strong class="text-success">¥ {{incoming|money}}</strong></span>
+    <span>实付 <strong class="text-danger">¥ {{outgoing|money}}</strong></span>
+    <span>净流入 <strong>¥ {{(incoming-outgoing)|money}}</strong></span>
+  </div>
   <div class="table-responsive" id="ledgerTable">
     <table class="table data-table align-middle">
       <thead>
@@ -182,18 +187,49 @@
     </nav>
   {% endif %}
 <div id="ledgerDrawer" class="offcanvas offcanvas-end" tabindex="-1">
-<div class="offcanvas-header"><strong>流水详情</strong><button class="btn-close" data-bs-dismiss="offcanvas"></button></div>
+<div class="offcanvas-header"><strong id="ledgerTitle" aria-live="polite">流水详情</strong><button aria-label="关闭详情" class="btn-close" data-bs-dismiss="offcanvas"></button></div>
 <div class="offcanvas-body" id="ledgerBody"></div>
-<div class="p-3"><button class="btn btn-outline-secondary" onclick="showFlow(flowIndex-1)">上一笔</button> <button class="btn btn-outline-secondary" onclick="showFlow(flowIndex+1)">下一笔</button></div></div>
+<div class="p-3 d-flex gap-2 border-top"><button id="flowPrev" class="btn btn-outline-secondary" onclick="showFlow(flowIndex-1)">上一笔</button> <button id="flowNext" class="btn btn-outline-secondary" onclick="showFlow(flowIndex+1)">下一笔</button></div></div>
 <script>
+(()=>{
+ const more=document.querySelector('#filterMore'), box=document.querySelector('#advancedFilters');
+ function expand(value){
+   box.hidden=!value;
+   more.setAttribute('aria-expanded',String(value));
+   const count=[...box.querySelectorAll('input,select')].filter(x=>x.value).length;
+   more.textContent=(value?'收起筛选':'更多筛选')+(count?' ('+count+')':'')+(value?' ↑':' ↓');
+ }
+ more.onclick=()=>expand(box.hidden);
+ expand([...box.querySelectorAll('input,select')].some(x=>x.value));
+ document.querySelectorAll('#ledgerTable tbody tr').forEach(row=>{
+   const detail=row.querySelector('button[data-bs-target="#ledgerDrawer"]');
+   if(!detail)return;
+   row.classList.add('ledger-row');
+   row.addEventListener('click',e=>{
+     if(!e.target.closest('a,button,input,label,select,form,summary')&&!window.getSelection().toString())detail.click();
+   });
+ });
+ document.addEventListener('keydown',e=>{
+   if(!document.querySelector('#ledgerDrawer.show')||e.altKey||e.ctrlKey||e.metaKey)return;
+   if(e.key==='ArrowLeft')showFlow(flowIndex-1);
+   if(e.key==='ArrowRight')showFlow(flowIndex+1);
+ });
+})();
 let flowIndex=0;
 function showFlow(n){
  const rows=document.querySelectorAll('#ledgerTable tbody>tr'),body=document.querySelector('#ledgerBody');
  if(n<0||n>=rows.length)return;
  flowIndex=n;body.replaceChildren();
+ document.querySelector('#ledgerTitle').textContent='流水详情 · 本页 '+(n+1)+' / '+rows.length;
+ document.querySelector('#flowPrev').disabled=n===0;
+ document.querySelector('#flowNext').disabled=n===rows.length-1;
  [...rows[n].cells].slice(0,6).forEach((cell,index)=>{
   const block=document.createElement('div');block.className='border-bottom py-3 text-break';
   block.innerHTML=cell.innerHTML;
+  const caption=document.createElement('div');
+  caption.className='text-muted small mb-1';
+  caption.textContent=document.querySelectorAll('#ledgerTable th')[index].textContent;
+  block.prepend(caption);
   block.querySelectorAll('button').forEach(x=>x.remove());
   block.querySelectorAll('.text-truncate').forEach(x=>{x.classList.remove('text-truncate');x.style.maxWidth='none'});
   if(index===5)block.querySelectorAll('a').forEach(a=>{
@@ -207,6 +243,47 @@ function showFlow(n){
  });body.scrollTop=0;
 }
 </script>
-<style>@media(max-width:700px){ #ledgerTable thead{display:none}#ledgerTable tr{display:block;border:1px solid #dfe6ed;margin-bottom:12px;border-radius:12px;padding:10px}#ledgerTable td{display:block;border:0;white-space:normal!important;padding:4px}#ledgerTable td:first-child{float:right}}</style>
+<style>
+#workspace .ledger-filter{background:white;border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px!important}
+.ledger-main,#advancedFilters{display:grid;gap:12px;align-items:end;grid-template-columns:1.2fr 1.5fr .68fr .7fr auto}
+.ledger-filter label,#earnings label{min-width:0;font-size:13px;color:#52667c}
+.ledger-filter label :is(input,select),#earnings label :is(input,select){margin-top:5px}
+.ledger-main .ledger-actions{display:flex;gap:7px;flex-wrap:wrap}
+.ledger-main .btn{padding:.5rem .85rem}
+#advancedFilters{grid-template-columns:repeat(6,minmax(0,1fr));margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+#advancedFilters[hidden]{display:none}
+.ledger-summary{display:flex;align-items:center;gap:14px 28px;flex-wrap:wrap;margin:18px 0 12px;color:var(--muted);font-size:13px}
+.ledger-summary strong{font-size:16px;margin-left:5px;color:var(--ink)}
+.ledger-row{cursor:pointer}
+#ledgerTable .btn-link{font-size:12px;color:#06766f;text-decoration:none;padding:3px 0}
+#ledgerDrawer{--bs-offcanvas-width:440px}
+#ledgerDrawer .offcanvas-header{background:#eff6f6}
+#ledgerBody{padding-top:0}
+#ledgerBody .btn{display:none}
+#ledgerBody .flow-income,#ledgerBody .flow-expense{font-size:19px}
+@media(max-width:1230px){
+ .ledger-main{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .ledger-actions{grid-column:1/-1;justify-content:flex-end}
+ #advancedFilters{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:800px){
+ #workspace .ledger-filter{padding:12px}
+ .ledger-main,#advancedFilters{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+ .ledger-main .btn{font-size:13px;flex:1 0 auto;padding-inline:7px}
+ .ledger-summary{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px}
+ .ledger-summary strong{font-size:13px;overflow-wrap:anywhere}
+ #workspace #ledgerTable{background:none;border:none;box-shadow:none}
+ #ledgerTable thead{display:none}
+ #ledgerTable :is(table,tbody){display:block}
+ #ledgerTable tr{display:grid;grid-template-columns:minmax(0,1fr) auto;border:1px solid var(--line);background:#fff;margin-bottom:10px;border-radius:12px;padding:10px}
+ #ledgerTable td{display:block;border:0;padding:5px;min-width:0;max-width:100%}
+ #ledgerTable td:first-child{grid-area:1/2/3/3;text-align:right;font-size:12px;color:var(--muted)}
+ #ledgerTable td:nth-child(2){grid-area:1/1}
+ #ledgerTable td:nth-child(3){grid-area:2/1}
+ #ledgerTable td:nth-child(4){grid-area:3/2;text-align:right}
+ #ledgerTable td:nth-child(5){grid-area:3/1}
+ #ledgerTable td:nth-child(n+6){border-top:1px solid var(--line);align-self:stretch;padding-top:9px}
+ #ledgerTable td:nth-child(6)::before{content:"凭证 · ";color:var(--muted)}
+}
+</style>
 {% endblock %}
-

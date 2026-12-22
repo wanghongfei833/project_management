@@ -18,28 +18,6 @@
       body { background: var(--brand-light); font-family: 'Inter', system-ui, -apple-system, sans-serif; }
       .container-narrow { max-width: 1240px; }
 
-      /* ===== Navbar ===== */
-      .navbar.bg-primary { background: linear-gradient(135deg, var(--brand-primary) 0%, #2d5a87 100%) !important; }
-      .navbar-brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.5px; white-space: nowrap; flex-shrink: 0; }
-      .navbar .nav-link { position: relative; padding: 0.5rem 0.75rem !important; transition: var(--transition-speed); white-space: nowrap; }
-      .navbar .nav-link::after {
-        content: ''; position: absolute; bottom: 2px; left: 1rem; right: 1rem;
-        height: 2px; background: var(--brand-accent); transform: scaleX(0); transition: transform var(--transition-speed);
-      }
-      .navbar .nav-link.active::after, .navbar .nav-link:hover::after { transform: scaleX(1); }
-      .company-name {
-        color: var(--brand-accent); font-weight: 700; font-size: 1.05rem;
-        letter-spacing: 2px; text-shadow: 0 1px 3px rgba(0,0,0,0.25);
-        border-right: 1px solid rgba(255,255,255,0.2); padding-right: 1rem; margin-right: 0.5rem;
-        white-space: nowrap; flex-shrink: 0;
-      }
-      .navbar .navbar-collapse { min-width: 0; }
-      .navbar .navbar-nav { align-items: center; }
-      @media (max-width: 1399.98px) { .company-name { display: none; } }
-      /* 有待办时铃铛轻微摆动，提示「有人发了申请还没人审」 */
-      @keyframes bellPulse { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(12deg); } 75% { transform: rotate(-12deg); } }
-      .nav-link .bi-bell.bell-ring { display: inline-block; animation: bellPulse 1.8s ease-in-out infinite; }
-
       /* ===== Cards ===== */
       .card {
         border: none; border-radius: var(--card-radius);
@@ -417,95 +395,11 @@
       #receiptDrawer .receipt-thumb:hover { box-shadow: 0 4px 14px rgba(0,0,0,.14); }
       #receiptDrawer img { max-height: 70vh; object-fit: contain; }
     </style>
+    {% include "_workspace_style.html" %}
   </head>
   <body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-primary shadow-sm">
-      <div class="container container-narrow">
-        <a class="navbar-brand" href="{{ url_for('main.dashboard') }}">🏠 首页</a>
-        <div class="collapse navbar-collapse">
-          <ul class="navbar-nav me-auto">
-            <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.transactions_list','main.transactions_new'] %}active{% endif %}" href="{{ url_for('main.transactions_list') }}">流水</a></li>
-            <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.reports' %}active{% endif %}" href="{{ url_for('main.reports') }}">报表</a></li>
-            <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.personal_earnings' %}active{% endif %}" href="{{ url_for('main.personal_earnings') }}">收入</a></li>
-            <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.search' %}active{% endif %}" href="{{ url_for('main.search') }}">搜索</a></li>
-            <li class="nav-item">
-              <a class="nav-link {% if request.endpoint=='main.approvals_list' %}active{% endif %}" href="{{ url_for('main.approvals_list') }}">
-                <i class="bi bi-bell{% if pending_count or log_todo_count or pay_todo_count %} bell-ring{% endif %}"></i> 待办
-                {% if pending_count %}<span class="badge rounded-pill text-bg-danger ms-1">{{ pending_count }}</span>{% endif %}
-                {% if log_todo_count %}<span class="badge rounded-pill text-bg-warning ms-1" title="今天待写日志">{{ log_todo_count }}</span>{% endif %}
-                {% if pay_todo_count %}<span class="badge rounded-pill text-bg-info ms-1" title="财务待办">{{ pay_todo_count }}</span>{% endif %}
-              </a>
-            </li>
-            {% if can_finance %}
-              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.finance_page' %}active{% endif %}" href="{{ url_for('main.finance_page') }}">财务{% if pay_todo_count %}<span class="badge rounded-pill text-bg-info ms-1">{{ pay_todo_count }}</span>{% endif %}</a></li>
-            {% endif %}
-            {% if can_company_finance %}
-              <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.invoices_list','main.invoices_new','main.invoice_detail','main.invoice_edit'] %}active{% endif %}" href="{{ url_for('main.invoices_list') }}">发票</a></li>
-              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_finance_page' %}active{% endif %}" href="{{ url_for('main.company_finance_page') }}">利润</a></li>
-              <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.company_tax_page','main.company_tax_declaration_new','main.company_tax_declaration_pay'] %}active{% endif %}" href="{{ url_for('main.company_tax_page') }}">税费</a></li>
-              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.company_dividends_page' %}active{% endif %}" href="{{ url_for('main.company_dividends_page') }}">分红</a></li>
-            {% endif %}
-            {% if is_admin %}
-              {% if can_manage_companies %}
-                <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.companies_admin' %}active{% endif %}" href="{{ url_for('main.companies_admin') }}">公司</a></li>
-                <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.company_group_report','main.company_intercompany_page'] %}active{% endif %}" href="{{ url_for('main.company_group_report') }}">集团</a></li>
-              {% endif %}
-              {% if is_super_admin %}
-                <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.project_links_admin' %}active{% endif %}" href="{{ url_for('main.project_links_admin') }}">关联</a></li>
-              {% endif %}
-              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.admin_guide' %}active{% endif %}" href="{{ url_for('main.admin_guide') }}">说明</a></li>
-              <li class="nav-item"><a class="nav-link {% if request.endpoint=='main.sms_list' %}active{% endif %}" href="{{ url_for('main.sms_list') }}">短信</a></li>
-              <li class="nav-item"><a class="nav-link {% if request.endpoint in ['main.users_list','main.users_new','main.users_edit'] %}active{% endif %}" href="{{ url_for('main.users_list') }}">用户</a></li>
-            {% endif %}
-          </ul>
-          <div class="d-flex align-items-center gap-3">
-            {% if accessible_companies|length > 1 %}
-              <div class="dropdown">
-                <button class="btn btn-outline-light btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
-                  <i class="bi bi-buildings me-1"></i>{{ active_company.short_name if active_company else '选择公司' }}
-                </button>
-                <ul class="dropdown-menu dropdown-menu-end">
-                  {% for company in accessible_companies %}
-                    <li>
-                      <form method="post" action="{{ url_for('main.switch_company') }}">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="company_id" value="{{ company.id }}">
-                        <button type="submit" class="dropdown-item {% if active_company and company.id == active_company.id %}active{% endif %}">
-                          {{ company.name }}
-                          <span class="small text-muted ms-1">{% if company.taxpayer_type == 'general' %}一般纳税人{% else %}小规模{% endif %}</span>
-                        </button>
-                      </form>
-                    </li>
-                  {% endfor %}
-                </ul>
-              </div>
-            {% elif active_company %}
-              <span class="company-name">{{ active_company.name }}</span>
-            {% else %}
-              <span class="company-name">未分配公司</span>
-            {% endif %}
-            <span class="text-light small"><i class="bi bi-person-circle me-1"></i>{{ current_user.username }}</span>
-            <div class="dropdown">
-              <button class="btn btn-outline-light btn-sm dropdown-toggle px-3" type="button" data-bs-toggle="dropdown" aria-expanded="false">
-                <i class="bi bi-gear me-1"></i>账户
-              </button>
-              <ul class="dropdown-menu dropdown-menu-end">
-                <li><a class="dropdown-item" href="{{ url_for('main.change_password') }}"><i class="bi bi-key me-2"></i>修改密码</a></li>
-                <li><hr class="dropdown-divider"></li>
-                <li>
-                  <form class="px-3 py-1" method="post" action="{{ url_for('main.logout') }}">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button class="btn btn-sm btn-outline-danger w-100" type="submit"><i class="bi bi-box-arrow-right me-1"></i>退出登录</button>
-                  </form>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </div>
-    </nav>
-
-    <main class="container container-narrow py-4">
+    {% include "_workspace_nav.html" %}
+    <main id="workspace" class="container container-narrow py-4">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
           {% for category, message in messages %}

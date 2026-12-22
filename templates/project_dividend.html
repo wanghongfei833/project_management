@@ -1,6 +1,27 @@
 {% extends "base.html" %}
 {% block title %}分红 - {{ project.name }}{% endblock %}
 {% block content %}
+<style>
+.distribution-fields,.distribution-tools{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.distribution-fields label{flex:1 1 200px;min-width:0}
+.distribution-tools button{white-space:nowrap}
+#dividend-form .remaining-cell{font-variant-numeric:tabular-nums}
+#dividend-form .dividend-amount{text-align:right}
+.distribution-totals .card{height:100%}
+.distribution-totals .card-body{padding-block:14px}
+@media(max-width:700px){
+  .distribution-tools{gap:5px;width:100%}
+  .distribution-tools .btn{font-size:13px;flex:auto;padding-inline:.48rem}
+  .distribution-totals .fs-5{font-size:16px!important;overflow-wrap:anywhere}
+  #dividend-table thead{display:none}
+  #dividend-table,#dividend-table tbody{display:block}
+  #dividend-table tbody tr{display:grid;grid-template-columns:1fr 1fr;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}
+  #dividend-table tbody td{display:block;border:none;padding:5px 0}
+  #dividend-table td:first-child{grid-column:1/-1}
+  #dividend-table .remaining-cell{text-align:right}
+  #dividend-table .remaining-cell::before{content:"剩余 ";font-size:12px}
+}
+</style>
   <div class="d-flex justify-content-between align-items-start mb-3">
     <div>
       <h1 class="h4 mb-1">分红 — {{ project.name }}</h1>
@@ -9,8 +30,8 @@
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.project_detail', project_id=project.id) }}">返回项目</a>
   </div>
 
-  <div class="row g-3 mb-4">
-    <div class="col-md-3">
+  <div class="row g-2 mb-3 distribution-totals">
+    <div class="col-6 col-md-3">
     <div class="card">
         <div class="card-body text-center">
           <div class="text-muted small">我方已收净额</div>
@@ -18,7 +39,7 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-md-3">
       <div class="card">
         <div class="card-body text-center">
           <div class="text-muted small">实际支出（不含分红）</div>
@@ -26,7 +47,7 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-md-3">
       <div class="card">
         <div class="card-body text-center">
           <div class="text-muted small">可分红总额</div>
@@ -34,7 +55,7 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-md-3">
       <div class="card">
         <div class="card-body text-center">
           <div class="text-muted small">剩余可分红</div>
@@ -56,19 +77,22 @@
   {% else %}
     <div class="card">
       <div class="card-body">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+        <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
           <div class="fw-semibold">分红登记表</div>
           <div>
-            <button type="button" class="btn btn-sm btn-outline-primary" onclick="equalSplit()">⚡ 均分</button>
+
             <span class="text-muted small ms-2">剩余可分红：<strong id="remaining-display">¥ {{ dividend_remaining_cents|money }}</strong></span>
           </div>
         </div>
         <form id="dividend-form" method="post" enctype="multipart/form-data" action="{{ url_for('main.project_dividend_post', project_id=project.id) }}" onsubmit="return validateDividend();">
-          <div class="d-flex gap-2 flex-wrap mb-3">
-          <select class="form-select w-auto" name="fund_account"><option value="public">公户 ¥{{plan.funds.public_cents|money}}</option><option value="pool">资金池 ¥{{plan.funds.pool_cents|money}}</option></select>
-          <input id="planned" class="form-control w-auto" type="number" step=".01" min="0" placeholder="计划金额，默认全额">
+          <div class="distribution-fields">
+          <label>付款账户<select class="form-select mt-1" name="fund_account"><option value="public">公户 ¥{{plan.funds.public_cents|money}}</option><option value="pool">资金池 ¥{{plan.funds.pool_cents|money}}</option></select></label>
+          <label>本次计划（元）<input id="planned" class="form-control mt-1" type="number" step=".01" min="0" placeholder="留空按剩余额度填写"></label>
+          <div class="distribution-tools">
           <button type="button" class="btn btn-outline-primary" onclick="fillShares('weight')">按项目比例</button>
-          <button type="button" class="btn btn-outline-primary" onclick="fillShares('due')">按累计补差</button></div>
+          <button type="button" class="btn btn-outline-primary" onclick="fillShares('due')">按累计补差</button>
+          <button type="button" class="btn btn-outline-primary" onclick="equalSplit()">均分</button></div></div>
+          <p class="small text-muted my-2">选择一种方式填入金额后可逐人调整，提交前请核对付款账户和每人实付金额。</p>
           {% if project.status=='open' %}<label><input required type="checkbox" name="advance" value="yes"> 确认已实际支付这笔预领款</label>{% endif %}
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="table-responsive">
@@ -85,7 +109,7 @@
                   <tr>
                     <td>{{ u.username }} · {{(100*plan.weights[u.id]/(plan.weights.values()|sum))|round(2)}}%<small class="d-block">累计已领 ¥{{plan.paid.get(u.id,0)|money}} · 补差 ¥{{plan.due[u.id]|money}}</small></td>
                     <td>
-                      <input type="number" data-weight="{{plan.weights[u.id]}}" data-due="{{plan.due[u.id]}}" name="amount_{{ u.id }}" id="amount-{{ u.id }}"
+                      <input type="number" aria-label="{{u.username}} 分红金额" data-weight="{{plan.weights[u.id]}}" data-due="{{plan.due[u.id]}}" name="amount_{{ u.id }}" id="amount-{{ u.id }}"
                              class="form-control form-control-sm dividend-amount"
                              step="0.01" min="0" placeholder="0.00"
                              oninput="updateRemaining()"

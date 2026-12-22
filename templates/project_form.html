@@ -3,9 +3,10 @@
 {% block content %}
   <h1 class="h4 mb-3">{{ '编辑项目' if mode=='edit' else '新建项目' }}</h1>
 
-  <form method="post" class="card">
+  <form method="post" class="card" id="projectFields">
     <div class="card-body">
       {{ form.hidden_tag() }}
+      <h2 class="entry-title"><i class="bi bi-folder2"></i> 项目资料</h2>
       <div class="mb-3">
         <label class="form-label">项目名称</label>
         {{ form.name(class="form-control") }}
@@ -71,6 +72,7 @@
         </div>
       {% endif %}
 
+      <h2 class="entry-title"><i class="bi bi-receipt"></i> 合同与中介费用</h2>
       <div class="mb-3">
         <label class="form-label">合同金额（元）</label>
         {{ form.expected_income_yuan(class="form-control") }}
@@ -103,7 +105,7 @@
       </div>
 
       <div class="mb-3">
-        <label class="form-label">项目成员</label>
+        <h2 class="entry-title"><i class="bi bi-people"></i> 项目成员</h2>
         <div id="parent_member_section" style="display:none;" class="mb-2">
           <div class="fw-semibold small text-muted mb-1">上级项目成员</div>
           <div class="row g-2" id="parent_member_list"></div>
@@ -114,10 +116,10 @@
           {% for value, label in form.member_user_ids.choices %}
             <div class="col-6 col-md-4 member-item" data-user-id="{{ value }}">
               <div class="form-check">
-                <input class="form-check-input member-checkbox" type="checkbox" name="{{ form.member_user_ids.name }}" value="{{ value }}"
+                <input id="member-{{ value }}" class="form-check-input member-checkbox" type="checkbox" name="{{ form.member_user_ids.name }}" value="{{ value }}"
                   {% if form.member_user_ids.data and (value in form.member_user_ids.data) %}checked{% endif %}
                   {% if admin_user_ids is defined and (value in admin_user_ids) %}checked disabled{% endif %}>
-                <label class="form-check-label">{{ label }}</label>
+                <label for="member-{{ value }}" class="form-check-label">{{ label }}</label>
               </div>
             </div>
           {% endfor %}
@@ -130,8 +132,8 @@
         <label class="form-label">备注</label>
         {{ form.note(class="form-control", rows="4") }}
       </div>
-      <button class="btn btn-primary" type="submit">保存</button>
-      <a class="btn btn-outline-secondary" href="{{ url_for('main.dashboard') }}">返回</a>
+      <div class="entry-actions"><button class="btn btn-primary" type="submit">保存</button>
+      <a class="btn btn-outline-secondary" href="{{ url_for('main.dashboard') }}">返回</a></div>
     </div>
   </form>
 {% endblock %}

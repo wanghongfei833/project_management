@@ -1,0 +1,124 @@
+{% macro entry(route, label, icon, related=[], count=0, suffix='') %}
+{% set selected = request.endpoint == 'main.' ~ route or request.endpoint in related %}
+<a class="desk-link{{' selected' if selected}}" href="{{url_for('main.' ~ route)}}{{suffix}}" {% if selected %}aria-current="page"{% endif %}>
+  <i class="bi bi-{{icon}}" aria-hidden="true"></i>{{label}}
+  {% if count %}<span class="desk-count">{{count}}</span>{% endif %}
+</a>
+{% endmacro %}
+<a class="visually-hidden-focusable" href="#workspace">跳至主内容</a>
+<aside class="desk-rail" id="deskRail" aria-label="主导航">
+  <div class="desk-brand">
+    <a href="{{url_for('main.dashboard')}}">
+      {% include "_ledger_mark.html" %}星瞳账本
+    </a>
+    <button type="button" class="desk-mobile desk-icon" aria-label="关闭导航" id="deskClose"><i class="bi bi-x-lg"></i></button>
+  </div>
+  <nav aria-label="业务菜单">
+    <div class="desk-group">工作台</div>
+    {{entry('dashboard','经营总览','grid-1x2')}}
+    <a class="desk-link {{'selected' if request.endpoint in ['main.project_detail','main.projects_edit','main.projects_new','main.project_dividend_page','main.project_outsourcing_page','main.account_statement']}}" href="{{url_for('main.dashboard')}}#ongoing"><i class="bi bi-folder2-open"></i>我的项目</a>
+    {{entry('approvals_list','待办事项','inbox',count=(pending_count or 0)+(log_todo_count or 0)+(pay_todo_count or 0))}}
+    {{entry('transactions_list','收支流水','arrow-left-right',['main.transactions_new','main.transactions_edit'])}}
+    {% if can_finance %}{{entry('finance_page','财务付款','credit-card',count=pay_todo_count)}}{% endif %}
+    {{entry('personal_earnings','个人收入','wallet2')}}
+    <div class="desk-group">经营分析</div>
+    {{entry('reports','收支报表','bar-chart-line')}}
+    {% if can_company_finance %}
+      {{entry('invoices_list','发票管理','receipt',['main.invoices_new','main.invoice_detail','main.invoice_edit'])}}
+      {{entry('company_finance_page','公司利润','graph-up')}}
+      {{entry('company_tax_page','税费管理','calculator',['main.company_tax_declaration_new','main.company_tax_declaration_pay'])}}
+      {{entry('company_dividends_page','公司分红','pie-chart')}}
+    {% endif %}
+    {% if is_admin %}
+      <div class="desk-group">系统管理</div>
+      {% if can_manage_companies %}
+        {{entry('companies_admin','公司管理','buildings')}}
+        {{entry('company_group_report','集团报表','diagram-3',['main.company_intercompany_page'])}}
+      {% endif %}
+      {% if is_super_admin %}{{entry('project_links_admin','项目关联','link-45deg')}}{% endif %}
+      {{entry('users_list','用户管理','people',['main.users_new','main.users_edit'])}}
+      {{entry('sms_list','短信记录','chat-left-text')}}
+      {{entry('admin_guide','使用说明','book')}}
+    {% endif %}
+  </nav>
+</aside>
+<div class="desk-scrim" hidden></div>
+<header class="desk-top">
+  <button type="button" class="desk-icon desk-mobile" id="deskOpen" aria-label="展开导航" aria-controls="deskRail" aria-expanded="false"><i class="bi bi-list"></i></button>
+  <a class="desk-mobile desk-home" href="{{url_for('main.dashboard')}}">星瞳账本</a>
+  <form role="search" action="{{url_for('main.search')}}" class="desk-search">
+    <i class="bi bi-search"></i><input type="search" aria-label="全局搜索" name="q" placeholder="搜索项目、流水、人员或金额" required><kbd>/</kbd>
+  </form>
+  <a href="{{url_for('main.search')}}" aria-label="搜索" class="desk-mobile desk-icon ms-auto"><i class="bi bi-search"></i></a>
+  <div class="desk-context">
+            {% if accessible_companies|length > 1 %}
+              <div class="dropdown">
+                <button class="btn btn-light btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                  <i class="bi bi-buildings me-1"></i>{{ active_company.short_name if active_company else '选择公司' }}
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                  {% for company in accessible_companies %}
+                    <li>
+                      <form method="post" action="{{ url_for('main.switch_company') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="company_id" value="{{ company.id }}">
+                        <button type="submit" class="dropdown-item {% if active_company and company.id == active_company.id %}active{% endif %}">
+                          {{ company.name }}
+                          <span class="small text-muted ms-1">{% if company.taxpayer_type == 'general' %}一般纳税人{% else %}小规模{% endif %}</span>
+                        </button>
+                      </form>
+                    </li>
+                  {% endfor %}
+                </ul>
+              </div>
+            {% elif active_company %}
+              <span class="company-name">{{ active_company.name }}</span>
+            {% else %}
+              <span class="company-name">未分配公司</span>
+            {% endif %}
+            <span class="desk-user small"><i class="bi bi-person-circle me-1"></i>{{ current_user.username }}</span>
+            <div class="dropdown">
+              <button class="btn btn-light btn-sm dropdown-toggle px-3" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                <i class="bi bi-gear me-1"></i>账户
+              </button>
+              <ul class="dropdown-menu dropdown-menu-end">
+                <li><a class="dropdown-item" href="{{ url_for('main.change_password') }}"><i class="bi bi-key me-2"></i>修改密码</a></li>
+                <li><hr class="dropdown-divider"></li>
+                <li>
+                  <form class="px-3 py-1" method="post" action="{{ url_for('main.logout') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-sm btn-outline-danger w-100" type="submit"><i class="bi bi-box-arrow-right me-1"></i>退出登录</button>
+                  </form>
+                </li>
+              </ul>
+            </div>
+
+  </div>
+</header>
+<script>
+(()=>{
+ const rail=document.querySelector('#deskRail'), mask=document.querySelector('.desk-scrim'),
+       toggle=document.querySelector('#deskOpen'),close=document.querySelector('#deskClose'),
+       small=matchMedia('(max-width: 1099px)');
+ function menu(open){
+   document.body.classList.toggle('desk-open',open);
+   toggle.setAttribute('aria-expanded',String(open));
+   mask.hidden=!open;
+   document.querySelectorAll('.desk-top, #workspace').forEach(el=>el.inert=open);
+   if(open)close.focus();else if(small.matches)toggle.focus();
+ }
+ toggle.onclick=()=>menu(true);
+ close.onclick=mask.onclick=()=>menu(false);
+ rail.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{if(small.matches)menu(false)}));
+ small.addEventListener('change',()=>menu(false));
+ document.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&!mask.hidden)menu(false);
+   if(e.key==='/'&&!small.matches&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.isComposing&&
+     !e.target.closest('input,select,textarea,[contenteditable]')&&!document.querySelector('.modal.show,.offcanvas.show')){
+     e.preventDefault();document.querySelector('.desk-search input').focus();
+   }
+ });
+ const link=rail.querySelector('.selected');
+ if(link)link.scrollIntoView({block:'nearest'});
+})();
+</script>

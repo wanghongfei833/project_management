@@ -1,20 +1,57 @@
 {% extends "base.html" %}
 {% block title %}财务打款 - 项目账本{% endblock %}
 {% block content %}
+<style>
+.pay-nav{display:flex;flex-wrap:wrap;gap:8px}
+.pay-nav a{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:white;color:var(--ink);font-weight:600;padding:9px 14px;border-radius:9px}
+.pay-nav i{color:var(--accent)}
+.pay-nav b{color:#086e65;background:#def3ed;padding:0 7px;border-radius:5px}
+.pay-nav a:hover{border-color:var(--accent);text-decoration:none!important}
+.pay-list .table-warning{outline:2px solid #da9c2e;outline-offset:-2px}
+.pay-list form{margin:0}
+.reject-choice{font-size:12px;color:#965057;text-align:right;margin-top:5px}
+.reject-choice summary{cursor:pointer}
+@media(max-width:1280px){
+  #workspace .pay-list{background:none;border:0;box-shadow:none;overflow:visible;max-height:none!important}
+  .pay-list table,.pay-list tbody{display:block;width:100%}
+  .pay-list thead{display:none}
+  .pay-list tbody{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(385px,100%),1fr));gap:12px}
+  .pay-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;background:#fff;border-radius:12px;border:1px solid var(--line);padding:14px;align-content:start}
+  .pay-list .table tbody td{display:block;min-width:0;text-align:left!important;padding:0;border:none;overflow-wrap:anywhere}
+  .pay-list td::before{content:attr(data-caption);font-size:12px;color:var(--muted);display:block}
+  .pay-list td:first-child,.pay-list td:last-child{grid-column:1/-1}
+  .pay-list td:first-child::before{display:none}
+  .pay-list td:first-child{font-weight:650;color:var(--ink)}
+  .pay-list .table :is(td:first-child,td:last-child:not([colspan])){padding-block:6px}
+  .pay-list td:last-child:not([colspan]){border-top:1px solid var(--line)}
+  .pay-list form{margin-top:6px}
+  .pay-list td .text-truncate{max-width:100%!important;overflow-wrap:anywhere;white-space:normal}
+  .pay-list input[name=paid_amount_yuan],.pay-list select[name=payment_method]{min-width:0!important;flex:1 1 38%!important}
+  .pay-list .money-feedback{order:3;width:100%}
+  .pay-list .btn{min-height:36px}
+}
+@media(max-width:600px){.pay-nav{display:grid;grid-template-columns:1fr 1fr}.pay-nav a{padding:8px;font-size:13px}.pay-nav b{margin-left:auto}}
+</style>
   <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
-      <h1 class="h4 mb-0">财务 · 打款闭环</h1>
+      <h1 class="h4 mb-0">财务付款</h1>
       <div class="text-muted small">
-        流程：付款申请 → 审批 → <strong>财务打款</strong> → 上传回单 → 闭环
+        核对金额和账户，打款后补传回单。
         {% if not finance %}（你当前只能查看/补传自己发起的回单）{% endif %}
       </div>
     </div>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_payments_csv') }}">导出付款台账 CSV</a>
   </div>
 
+  <nav aria-label="付款事项" class="pay-nav">
+    {% if finance %}<a href="#task-pay"><i class="bi bi-credit-card"></i> 待打款 <b>{{payments|length}}</b></a>{% endif %}
+    <a href="#task-receipt"><i class="bi bi-paperclip"></i> 待补回单 <b>{{receipts|length}}</b></a>
+    {% if finance %}<a href="#task-income"><i class="bi bi-bank"></i> 待到账 <b>{{incomes|length}}</b></a>
+    <a href="#task-closed"><i class="bi bi-check-circle"></i> 最近闭环</a>{% endif %}
+  </nav>
   {% if finance %}
-    <h2 class="h6 text-muted mt-4 mb-2">待打款（{{ payments|length }}）</h2>
-    <div class="table-responsive mb-4">
+    <h2 id="task-pay" class="h6 text-muted mt-4 mb-2">待打款（{{ payments|length }}）</h2>
+    <div class="table-responsive mb-4 pay-list">
       <table class="table data-table align-middle">
         <thead>
           <tr>
@@ -41,34 +78,35 @@
               <td>
                 <form method="post" action="{{ url_for('main.finance_pay', transaction_id=tx.id) }}" class="d-flex gap-2 flex-wrap align-items-center">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <input class="form-control form-control-sm" style="width:110px;" name="paid_amount_yuan" oninput="this.form.querySelector('.over').hidden=Number(this.value)*100<={{tx.amount_cents}};this.form.confirm_over.checked=false"
+                  <input class="form-control form-control-sm" aria-label="实付金额（元）" inputmode="decimal" style="width:110px;" name="paid_amount_yuan" oninput="this.form.querySelector('.over').hidden=Number(this.value)*100<={{tx.amount_cents}};this.form.confirm_over.checked=false"
                          value="{{ '%.2f'|format((tx.amount_cents or 0)/100) }}" title="实付金额（元）">
                   <select class="form-select form-select-sm"
-                          style="flex:0 0 176px; width:176px; min-width:176px;" name="payment_method">
+                          style="flex:0 0 176px; width:176px; min-width:176px;" name="payment_method" aria-label="付款方式">
                     {% for m in pay_methods %}<option>{{ m }}</option>{% endfor %}
                   </select>
                   <button class="btn btn-sm btn-success ms-auto text-nowrap flex-shrink-0" type="submit"
                           onclick="return confirm('确认记录实付 '+this.form.paid_amount_yuan.value+' 元？');">打款</button>
 <label class="over text-danger" hidden><input type="checkbox" name="confirm_over" value="yes">确认超额</label>
                 </form>
+                <details class="reject-choice"><summary>驳回申请</summary>
                 <form method="post" action="{{ url_for('main.finance_reject', transaction_id=tx.id) }}" class="d-flex gap-2 mt-1 align-items-center">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                   <input class="form-control form-control-sm" style="min-width:0;" name="reason" placeholder="驳回原因（可选）">
                   <button class="btn btn-sm btn-outline-danger text-nowrap flex-shrink-0" style="min-width:64px;" type="submit"
                           onclick="return confirm('确认驳回这笔付款申请？');">驳回</button>
-                </form>
+                </form></details>
               </td>
             </tr>
           {% else %}
-            <tr><td colspan="7" class="text-muted">没有待打款的支出 🎉</td></tr>
+            <tr><td colspan="7" class="text-muted">没有待打款的支出</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
   {% endif %}
 
-  <h2 class="h6 text-muted mt-4 mb-2">待补回单（{{ receipts|length }}）</h2>
-  <div class="table-responsive mb-4">
+  <h2 id="task-receipt" class="h6 text-muted mt-4 mb-2">待补回单（{{ receipts|length }}）</h2>
+  <div class="table-responsive mb-4 pay-list">
     <table class="table data-table align-middle">
       <thead>
         <tr>
@@ -99,15 +137,15 @@
             </td>
           </tr>
         {% else %}
-          <tr><td colspan="7" class="text-muted">没有待补回单的交易 🎉</td></tr>
+          <tr><td colspan="7" class="text-muted">没有待补回单的交易</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 
   {% if finance %}
-    <h2 class="h6 text-muted mt-4 mb-2">待确认到账（{{ incomes|length }}）</h2>
-    <div class="table-responsive mb-4">
+    <h2 id="task-income" class="h6 text-muted mt-4 mb-2">待确认到账（{{ incomes|length }}）</h2>
+    <div class="table-responsive mb-4 pay-list">
       <table class="table data-table align-middle">
         <thead><tr><th>项目</th><th>对方</th><th class="text-end">金额</th><th>日期</th><th class="text-end">操作</th></tr></thead>
         <tbody>
@@ -127,14 +165,14 @@
               </td>
             </tr>
           {% else %}
-            <tr><td colspan="5" class="text-muted">没有待确认到账的收入 🎉</td></tr>
+            <tr><td colspan="5" class="text-muted">没有待确认到账的收入</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
 
-    <h2 class="h6 text-muted mt-4 mb-2">最近闭环</h2>
-    <div class="table-responsive" style="max-height:420px;overflow-y:auto;">
+    <h2 id="task-closed" class="h6 text-muted mt-4 mb-2">最近闭环</h2>
+    <div class="table-responsive pay-list" style="max-height:420px;overflow-y:auto;">
       <table class="table data-table align-middle">
         <thead><tr><th>项目</th><th>类型</th><th class="text-end">金额</th><th>付款/到账时间</th><th>闭环时间</th><th>状态</th></tr></thead>
         <tbody>
@@ -154,4 +192,13 @@
       </table>
     </div>
   {% endif %}
+<script>
+document.querySelectorAll('.pay-list table').forEach(table=>{
+  const heads=[...table.querySelectorAll('thead th')];
+  table.querySelectorAll('td:not([colspan])').forEach(cell=>{
+    cell.dataset.caption=heads[cell.cellIndex].textContent;
+  });
+});
+if(!location.hash)document.querySelector('.pay-list tr.table-warning')?.scrollIntoView({block:'center'});
+</script>
 {% endblock %}
